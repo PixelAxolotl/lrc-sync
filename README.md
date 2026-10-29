@@ -41,10 +41,13 @@ python desktop.py
 This opens the existing interface in one native application window instead of
 an external browser. On Windows, `run_desktop.bat` is a convenient launcher.
 
-To build a standalone Windows executable, install PyInstaller and run
-`build_desktop.bat`. The resulting single-file executable is
-`dist\LrcSync.exe`. Whisper models are downloaded on first use and stored in
-`%LOCALAPPDATA%\lrc-sync\whisper_models`.
+To build a Windows application, install PyInstaller and run
+`build_desktop.bat`. This creates the faster-starting application folder
+`dist\LrcSync\LrcSync.exe`; keep the `_internal` folder beside the executable.
+For a single portable file, run `build_portable.bat` instead. It creates
+`dist\LrcSync.exe`, but takes longer to start because it extracts its bundled
+runtime on every launch. Whisper models are downloaded on first use and stored
+in `%LOCALAPPDATA%\lrc-sync\whisper_models`.
 
 ### Web UI
 
