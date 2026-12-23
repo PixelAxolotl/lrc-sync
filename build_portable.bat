@@ -9,9 +9,9 @@ if errorlevel 1 (
     exit /b 1
 )
 
-python -m PyInstaller --noconfirm --clean --onefile --windowed --name LrcSync ^
+python -m PyInstaller --noconfirm --clean --noupx --onefile --windowed --name LrcSync ^
   --add-data "static;static" ^
-  --add-data "ffmpeg-9.0.2-essentials_build;ffmpeg-9.0.2-essentials_build" ^
+  --add-data "ffmpeg-9.0.2-essentials_build\bin;ffmpeg-9.0.2-essentials_build\bin" ^
   desktop.py
 if errorlevel 1 exit /b 1
 

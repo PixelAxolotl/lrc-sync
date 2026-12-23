@@ -48,7 +48,11 @@ def main():
     )
     add(
         "--characterlevel", action="store_true",
-        help="Enable word/character-level JSON outputs (words.json, output_sync.json)"
+        help="Word/character-level JSON outputs are on by default; kept as a no-op alias"
+    )
+    add(
+        "--line-level", action="store_true",
+        help="Only produce the line-level LRC (skip words.json and output_sync.json)"
     )
     add(
         "--model", "-m", default="medium",
@@ -76,6 +80,9 @@ def main():
                              "and measured no better on Japanese)")
     add("--best-of", type=int, default=5,
                         help="Whisper best_of (default 5)")
+    add("--fast", action="store_true",
+                        help="Speed preset: beam size 1 and best_of 1 "
+                             "(faster, less accurate than the defaults)")
     add(
         "--similarity", default="bigram",
         choices=["bigram", "sets", "both"],
@@ -102,8 +109,10 @@ def main():
     add("--album", help="Album name for LRCLIB publish (optional)")
     add(
         "--method", default="stable-ts",
-        choices=["stable-ts", "whisper"],
-        help="Alignment backend (default: stable-ts).",
+        choices=["stable-ts", "whisper", "npu"],
+        help="Alignment backend (default: stable-ts). 'npu' runs whisper.cpp "
+             "with the AMD VitisAI encoder (Windows, Ryzen AI; base and "
+             "large-v3-turbo only) and is line-level accurate.",
     )
  
     args = parser.parse_args()
@@ -144,8 +153,8 @@ def main():
             offset=args.offset,
             progress_callback=_progress,
             temperature=args.temperature,
-            beam_size=args.beam_size,
-            best_of=args.best_of,
+            beam_size=1 if args.fast else args.beam_size,
+            best_of=1 if args.fast else args.best_of,
             separate_vocals=args.separate_vocals,
             initial_prompt=_build_initial_prompt(lyrics_text) if args.initial_prompt else None,
             similarity_mode=args.similarity,
@@ -164,17 +173,18 @@ def main():
         else:
             print(result.lrc_text)
 
-        if args.output_words:
+        if args.output_words and not args.line_level:
             _save_text(args.output_words, words_to_json(result.words), "Words JSON")
 
-        if args.output_sync:
-            sync_out_path = Path(args.output_sync)
-        elif args.output:
-            sync_out_path = Path(args.output).with_name("output_sync.json")
-        else:
-            sync_out_path = Path("output_sync.json")
-        if result.sync_text:
-            _save_text(sync_out_path, result.sync_text, "Character sync JSON")
+        if not args.line_level:
+            if args.output_sync:
+                sync_out_path = Path(args.output_sync)
+            elif args.output:
+                sync_out_path = Path(args.output).with_name("output_sync.json")
+            else:
+                sync_out_path = Path("output_sync.json")
+            if result.sync_text:
+                _save_text(sync_out_path, result.sync_text, "Character sync JSON")
 
         # Publish to LRCLIB
         if args.publish:

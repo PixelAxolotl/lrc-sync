@@ -195,12 +195,12 @@ def download_audio_with_info(
         "noprogress": True,
         # Fix Windows encoding issues with non-ASCII characters
         "encoding": "utf-8",
-        # Use multiple clients to avoid blocks
-        "extractor_args": {
-            "youtube": {
-                "player_client": ["web", "android", "tv"],
-            },
-        },
+        # No pinned ``player_client`` list here on purpose. Pinning one that
+        # includes the webpage client ("web") crashes yt-dlp 2026.12.06 with
+        # ``UnboundLocalError: new_player_ytcfg``: in extractor/youtube/_video.py
+        # that variable is only bound for non-web clients, then used
+        # unconditionally. yt-dlp already rotates several clients by default to
+        # avoid blocks, so its own list is both safer and better maintained.
         "progress_hooks": [_progress_hook],
         "postprocessor_hooks": [_pp_hook],
     }
@@ -215,22 +215,40 @@ def download_audio_with_info(
     if ffmpeg_path:
         ydl_opts["ffmpeg_location"] = str(Path(ffmpeg_path).parent)
 
-    with yt_dlp.YoutubeDL(ydl_opts) as ydl:
-        info = ydl.extract_info(url, download=True)
-        title = info.get("title") if isinstance(info, dict) else None
-        if "requested_downloads" in info and info["requested_downloads"]:
-            result = info["requested_downloads"][0]["filepath"]
-        else:
-            filename = ydl.prepare_filename(info)
-            base = Path(filename).with_suffix("")
-            result = str(base) + ".mp3"
-        # Store a persistent copy in the project cache for future requests
-        try:
-            shutil.copy2(result, cache_path)
-        except Exception:
-            pass
-        _save_cache_title(cache_path, title)
-        return AudioDownload(path=result, title=title)
+    try:
+        with yt_dlp.YoutubeDL(ydl_opts) as ydl:
+            info = ydl.extract_info(url, download=True)
+            if "requested_downloads" in info and info["requested_downloads"]:
+                result = info["requested_downloads"][0]["filepath"]
+            else:
+                filename = ydl.prepare_filename(info)
+                base = Path(filename).with_suffix("")
+                result = str(base) + ".mp3"
+    except UnboundLocalError as exc:
+        # Belt and braces for the yt-dlp bug described above: if a version in
+        # the wild still binds new_player_ytcfg only for non-web clients, say
+        # so instead of surfacing a Python traceback in the web UI.
+        if "new_player_ytcfg" not in str(exc):
+            raise
+        raise RuntimeError(
+            "The installed yt-dlp "
+            f"({yt_dlp.version.__version__}) has a YouTube extraction bug. "
+            "Upgrade it with: pip install -U yt-dlp"
+        ) from exc
+    except yt_dlp.utils.DownloadError as exc:
+        message = str(exc)
+        if message.startswith("ERROR: "):
+            message = message[len("ERROR: "):]
+        raise RuntimeError(f"YouTube download failed: {message}") from exc
+
+    title = info.get("title") if isinstance(info, dict) else None
+    # Store a persistent copy in the project cache for future requests
+    try:
+        shutil.copy2(result, cache_path)
+    except Exception:
+        pass
+    _save_cache_title(cache_path, title)
+    return AudioDownload(path=result, title=title)
 
 
 def download_audio(url: str, output_dir: Optional[str] = None, progress_callback=None) -> str:

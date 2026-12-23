@@ -34,9 +34,9 @@ def test_whisper_backend_missing_returns_empty_list(monkeypatch):
 import aligner as _aligner
 
 
-def test_registry_has_two_backends():
+def test_registry_has_all_backends():
     reg = _aligner._backend_registry()
-    assert set(reg.keys()) == {"whisper", "stable-ts"}
+    assert set(reg.keys()) == {"whisper", "stable-ts", "npu"}
 
 
 def test_get_backend_unknown_raises():
@@ -72,6 +72,8 @@ def test_align_forwards_method(monkeypatch):
 def test_stablets_backend_missing_raises_friendly():
     import pytest
     import builtins
+    from backends import stablets_backend
+    stablets_backend._MODEL_CACHE.clear()
     orig = builtins.__import__
 
     def fake_import(name, *a, **k):
@@ -81,7 +83,6 @@ def test_stablets_backend_missing_raises_friendly():
 
     builtins.__import__ = fake_import
     try:
-        from backends import stablets_backend
         with pytest.raises(RuntimeError) as ei:
             stablets_backend.align_audio("/tmp/a.wav", [], "en", "small")
         assert "pip install stable-ts" in str(ei.value)
@@ -91,6 +92,8 @@ def test_stablets_backend_missing_raises_friendly():
 
 def test_stablets_backend_forwards_progress(monkeypatch):
     import sys, types
+    from backends import stablets_backend
+    stablets_backend._MODEL_CACHE.clear()
     monkeypatch.delitem(sys.modules, "stable_whisper", raising=False)
     fake_mod = types.ModuleType("stable_whisper")
 
@@ -102,10 +105,11 @@ def test_stablets_backend_forwards_progress(monkeypatch):
                 progress_callback(50, 100)
             return types.SimpleNamespace(segments=[])
 
-    fake_mod.load_model = lambda size: FakeModel()
+    fake_mod.load_faster_whisper = lambda size, **kw: FakeModel()
     monkeypatch.setitem(sys.modules, "stable_whisper", fake_mod)
+    monkeypatch.setattr(aligner, "_already_downloaded", lambda name: True)
+    monkeypatch.setattr(aligner, "default_cpu_threads", lambda: 4)
 
-    from backends import stablets_backend
     calls = []
 
     def cb(stage, pct, msg):
@@ -115,3 +119,4 @@ def test_stablets_backend_forwards_progress(monkeypatch):
     percents = [c[1] for c in calls]
     assert 10 in percents
     assert 50 in percents
+    stablets_backend._MODEL_CACHE.clear()

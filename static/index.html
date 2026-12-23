@@ -58,6 +58,18 @@
             font-size: 1rem;
             font-family: inherit;
         }
+        /* Keep every form control and action aligned across rows and tabs. */
+        input[type="file"], input[type="text"], input[type="url"],
+        input[type="number"], select, button {
+            min-height: 52px;
+        }
+        .row { align-items: stretch; }
+        .row > div { display: flex; flex-direction: column; }
+        /* Helper text is part of the label area, so it must not push the
+           neighboring field down or make the field beside it float upward. */
+        .row > div > label { min-height: 2.7rem; }
+        .row > div > input, .row > div > select { margin-top: 0; }
+        button { min-height: 52px; }
         input::placeholder, textarea::placeholder { color: var(--muted); opacity: 0.85; }
         input:focus-visible, textarea:focus-visible, select:focus-visible, button:focus-visible {
             outline: 2px solid var(--accent);
@@ -112,6 +124,7 @@
         }
         .download-btn { background: var(--field); border: 1px solid var(--field-border); margin-top: 0.75rem; }
         .download-btn:hover { background: #1a4a7a; }
+        .inline-action { display: inline-block; width: auto; min-height: 34px; padding: 0.3rem 0.7rem; margin: 0 0 0 0.35rem; font-size: 0.85rem; vertical-align: middle; }
         #cancelBtn:hover { background: var(--danger); border-color: var(--danger); color: #fff; }
         #lrclibRetryBtn { margin-top: 0.5rem; }
         .divider { border-top: 1px solid rgba(255, 255, 255, 0.1); margin: 1.25rem 0; }
@@ -119,9 +132,16 @@
         .hint { display: block; color: var(--muted); font-size: 0.78rem; margin-top: 0.3rem; min-height: 1.2em; }
         .error { color: var(--danger); text-align: center; margin-top: 0.75rem; min-height: 1.4em; font-size: 0.92rem; }
         #progressWrap { margin-top: 1rem; }
-        .tabs { display: flex; gap: 0.5rem; margin-bottom: 1rem; border-bottom: 1px solid rgba(255,255,255,0.1); padding-bottom: 0.5rem; }
-        .tab { width: auto; padding: 0.45rem 1.1rem; background: var(--field); border: 1px solid var(--field-border); font-weight: 600; }
+        .tabs { display: flex; flex-wrap: wrap; gap: 0.5rem; margin-bottom: 1rem; border-bottom: 1px solid rgba(255,255,255,0.1); padding-bottom: 0.5rem; }
+        .tab { width: auto; min-height: 52px; padding: 0.45rem 1.1rem; background: var(--field); border: 1px solid var(--field-border); font-weight: 600; }
         .tab.active { background: var(--accent); border-color: var(--accent); }
+        .lrcred-hit { display: block; width: 100%; text-align: left; margin-top: 0.5rem; padding: 0.65rem 0.8rem; background: var(--field); border: 1px solid var(--field-border); border-radius: 8px; font-weight: 400; }
+        .lrcred-hit:hover { background: #1a4a7a; }
+        .lrcred-hit-title { display: block; font-weight: 700; }
+        .lrcred-hit-meta { display: block; color: var(--muted); font-size: 0.82rem; margin-top: 0.2rem; }
+        .lrcred-model { display: inline-block; margin-left: 0.45rem; padding: 0.05rem 0.4rem; border: 1px solid var(--field-border); border-radius: 999px; font-size: 0.72rem; color: var(--muted); }
+        #resultCredit { display: none; text-align: center; margin-top: 0.65rem; font-size: 0.82rem; }
+        #resultCredit a { color: var(--accent-hover); }
         .check-row { background: var(--field); border: 1px solid var(--field-border); border-radius: 8px; padding: 0.6rem 0.8rem; margin-top: 0.5rem; font-size: 0.9rem; }
         .check-row.published { border-color: var(--accent); outline: 2px solid var(--accent); }
         #tabAdvancedPanel .row > div > label { cursor: help; }
@@ -180,6 +200,7 @@
                 <button id="tabMain" class="tab active" onclick="showTab('main')">Main</button>
                 <button id="tabAdvanced" class="tab" onclick="showTab('advanced')">Advanced</button>
                 <button id="tabPaxsenix" class="tab" onclick="showTab('paxsenix')">Paxsenix</button>
+                <button id="tabLrcRed" class="tab" onclick="showTab('lrcred')">lrc.red</button>
                 <button id="tabLrclib" class="tab" onclick="showTab('lrclib')">LRCLIB Upload</button>
                 <button id="tabCheck" class="tab" onclick="showTab('check')">Search LRCLIB</button>
             </div>
@@ -206,10 +227,12 @@
                 </div>
                 <div>
                     <label for="method">Alignment method</label>
-                    <select id="method">
+                    <select id="method" onchange="updateMethodHint()">
                         <option value="stable-ts" selected>stable-ts (default)</option>
-                        <option value="whisper">Whisper</option>
+                        <option value="whisper">Whisper (faster-whisper)</option>
+                        <option value="npu">NPU (Ryzen AI, line-level)</option>
                     </select>
+                    <small id="methodHint" class="hint" style="display:none;"></small>
                 </div>
             </div>
             <div class="row">
@@ -269,6 +292,10 @@
                         <label for="bestOf">Best of <span class="hint" id="bestOfVal">5</span> <span class="tip" data-tip="Best of: number of candidates sampled before picking the best result. Pairs with temperature; raise both only for hard tracks, at the cost of speed.">ⓘ</span></label>
                         <input type="range" id="bestOf" min="1" max="5" step="1" value="5" oninput="document.getElementById('bestOfVal').textContent=this.value">
                     </div>
+                    <div class="tip-wrap">
+                        <label for="fastMode">Fast preset <span class="tip" data-tip="Greedy decode (beam 1, best_of 1). Measured about 20% faster on a 2-minute clip with a small accuracy cost; overrides Beam size and Best of.">ⓘ</span></label>
+                        <input type="checkbox" id="fastMode" style="margin-top:0.4rem;" onchange="updateFastMode()">
+                    </div>
                     <div class="field">
                         <label for="similarity">Matching <span class="hint" id="similarityVal">bigram</span> <span class="tip" data-tip="How lyric lines are matched to transcribed words. 'bigram' is order-sensitive and far better on CJK; 'sets' is the older bag-of-characters score.">ⓘ</span></label>
                         <select id="similarity" onchange="document.getElementById('similarityVal').textContent=this.value">
@@ -284,6 +311,15 @@
                     <div class="tip-wrap">
                         <label for="separateVocals">Separate vocals <span class="tip" data-tip="Strip instrumentals with Demucs before transcribing. Cleaner vocals, more accurate lyric timing; slower, requires demucs.">ⓘ</span></label>
                         <input type="checkbox" id="separateVocals" style="margin-top:0.4rem;">
+                    </div>
+                    <div class="tip-wrap">
+                        <label for="characterLevel">Character-level sync <span class="tip" data-tip="Also return words.json and output_sync.json with per-character timings. Off = line-level LRC only, which is all most players need.">ⓘ</span></label>
+                        <input type="checkbox" id="characterLevel" checked style="margin-top:0.4rem;" onchange="updateCharacterLevelHint()">
+                    </div>
+                </div>
+                <div class="row" id="characterLevelRow" style="display:none;">
+                    <div>
+                        <small id="characterLevelHint" class="hint"></small>
                     </div>
                 </div>
                 <div class="row">
@@ -307,6 +343,34 @@
             <div id="paxBadge" class="status"></div>
             <div id="paxStatus" class="status" role="status"></div>
             <div id="paxError" class="error" role="alert"></div>
+            </div>
+            <div id="tabLrcRedPanel" style="display:none;">
+            <div class="row">
+                <div>
+                    <label for="lrcredQuery">Search lrc.red</label>
+                    <input type="text" id="lrcredQuery" placeholder="Song or artist" onkeydown="if (event.key === 'Enter') { event.preventDefault(); searchLrcRed(); }">
+                    <small class="hint">Search the free lrc.red catalogue, or paste an ISRC / track URL below.</small>
+                </div>
+            </div>
+            <br>
+            <button id="lrcredSearchBtn" onclick="searchLrcRed()">Search</button>
+            <div id="lrcredSearchStatus" class="status" role="status"></div>
+            <div id="lrcredSearchError" class="error" role="alert"></div>
+            <div id="lrcredResults"></div>
+            <button id="lrcredMoreBtn" class="download-btn" style="display:none;" onclick="searchLrcRed(true)">Load more</button>
+            <div class="divider"></div>
+            <div class="row">
+                <div>
+                    <label for="lrcredId">Or paste an ISRC or lrc.red URL</label>
+                    <input type="text" id="lrcredId" placeholder="GBAYE9200070 or https://lrc.red/s/GBAYE9200070" onkeydown="if (event.key === 'Enter') { event.preventDefault(); fetchLrcRed(); }">
+                </div>
+            </div>
+            <br>
+            <button id="lrcredFetchBtn" onclick="fetchLrcRed()">Fetch synced lyrics</button>
+            <div id="lrcredBadge" class="status"></div>
+            <div id="lrcredStatus" class="status" role="status"></div>
+            <div id="lrcredError" class="error" role="alert"></div>
+            <p class="hint" style="text-align:center; margin-top:1rem;">Lyrics from <a href="https://lrc.red" target="_blank" rel="noopener">lrc.red</a></p>
             </div>
             <div id="tabLrclibPanel" style="display:none;">
                 <label for="lrclibLrc">Lyrics <span class="hint">(paste synced LRC or plain lyrics, or load a file below)</span></label>
@@ -401,6 +465,7 @@
         <div class="card result" id="resultCard">
             <h2>Result</h2>
             <pre id="result"></pre>
+            <div id="resultCredit" class="hint"></div>
             <button class="download-btn" onclick="downloadLRC()">Download .lrc</button>
             <button id="wordsBtn" class="download-btn" onclick="downloadWords()">Download words.json</button>
             <button id="syncBtn" class="download-btn" onclick="downloadSync()">Download output_sync.json</button>

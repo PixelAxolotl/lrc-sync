@@ -41,6 +41,11 @@ python desktop.py
 This opens the existing interface in one native application window instead of
 an external browser. On Windows, `run_desktop.bat` is a convenient launcher.
 
+If the window does not appear, the launcher runs under `pythonw`, which has no
+console to print errors to — a startup failure is written to
+`%LOCALAPPDATA%\lrc-sync\desktop-error.log` and shown in a message box. Run
+`python desktop.py` from a terminal to see the traceback directly.
+
 To build a Windows application, install PyInstaller and run
 `build_desktop.bat`. This creates the faster-starting application folder
 `dist\LrcSync\LrcSync.exe`; keep the `_internal` folder beside the executable.
@@ -61,6 +66,32 @@ Opens http://127.0.0.1:8000 in your browser automatically
 1. Upload an audio file **or** paste a YouTube URL
 2. Enter lyrics, pick a model, click Generate LRC (progress bar included)
 3. Download the `.lrc`, or fill in song/artist/duration and Upload to LRCLIB
+
+YouTube downloads use `yt-dlp`, which YouTube changes often. If a download
+fails, update it first:
+
+```bash
+pip install -U yt-dlp
+```
+
+### Import from lrc.red
+
+The **lrc.red** tab fetches already-synced lyrics from
+[lrc.red](https://lrc.red) by search or by ISRC / track URL. Word-timed tracks
+also provide character-level `output_sync.json`; line-timed tracks provide the
+LRC only. Lyrics are shown with a credit link back to lrc.red.
+
+lrc.red asks API clients to identify themselves. Set `LRC_RED_CONTACT` to your
+contact email to add it to the request User-Agent:
+
+```bash
+# Windows PowerShell
+$env:LRC_RED_CONTACT = "you@example.com"
+python server.py
+
+# macOS / Linux
+LRC_RED_CONTACT=you@example.com python server.py
+```
 
 ### CLI
 
@@ -85,9 +116,15 @@ Options:
 - `--language`: Language code (e.g., `en`, `ja`). Auto-detect if omitted
 - `--offset`: Time offset in seconds (positive = lyrics appear later)
 - `--beam-size`: Whisper beam size. Default: `5`
+- `--best-of`: Whisper best_of. Default: `5`
+- `--fast`: speed preset — beam size 1 and best_of 1 (greedy decode). About
+  20% faster on a 2-minute clip with a small accuracy cost; overrides
+  `--beam-size` / `--best-of`
 - `--similarity`: line matching score, `bigram` (default) | `sets` | `both`
-- `--method`: alignment backend, `stable-ts` (default) | `whisper`
+- `--method`: alignment backend, `stable-ts` (default) | `whisper` | `npu`
 - `--accept-threshold`: minimum score to accept a line. Default: `0.4`
+- `--line-level`: write only the `.lrc`; skip `words.json` and
+  `output_sync.json` (characters are on by default)
 - `--no-interpolate`: place unmatched lines at previous+1s instead of
   interpolating between matched neighbours
 
@@ -104,11 +141,59 @@ avoids the old compounding "previous line + 1s" ramp. Pass `--similarity sets
 compares `stable-ts` and `whisper` at `medium`; `stable-ts` wins on the held-out
 batch (64.9% vs 60.9% within 1s) and is clearly better on English.
 
-- `stable-ts` (default): stable-ts transcription with word-level timestamps.
+- `stable-ts` (default): stable-ts' silence-boundary refinement running on the
+  faster-whisper (CTranslate2 int8) engine. Same word timings as the plain
+  faster-whisper path, without PyTorch's per-job checkpoint load.
 - `whisper`: faster-whisper transcription + the fuzzy matcher above. Works
   offline from the local model cache.
+- `npu` (Windows, Ryzen AI): whisper.cpp with the VitisAI encoder on the XDNA 2
+  NPU. Supports `base` and `large-v3-turbo` only. Line-level accurate; see the
+  timing caveat below.
 
 Select with `--method` (CLI) or the **Alignment method** dropdown (web UI).
+
+### Speed and caching
+
+The pipeline reports per-stage timings (`convert`, `model_load`, `transcribe`,
+`match`, `cache`, `total`) in the job payload and in the log line
+`/api/jobs <id> timings ...`.
+
+On by default:
+
+- **Warm-up**: the models that are already on disk are loaded in a background
+  thread at startup, so the first job does not pay the load. Never downloads.
+- **Transcription cache**: a repeat of the same audio with the same method,
+  model, language and decoding settings reuses the stored words (a 2-minute
+  job drops from ~25 s to under 1 s). Matching still runs, so changing
+  `--offset`, `--similarity` or `--accept-threshold` reuses the cache too.
+
+Environment variables:
+
+| Variable | Effect |
+| --- | --- |
+| `LRC_SYNC_MODELS_DIR` | where Whisper weights live (default `%LOCALAPPDATA%\lrc-sync\whisper_models`, or a legacy in-repo `whisper_models/` that already has downloads) |
+| `LRC_SYNC_CACHE_DIR` | transcription and vocals cache directory (default `cache_audio/` next to the code) |
+| `LRC_SYNC_NO_CACHE` | set to any value to disable the transcription cache |
+| `LRC_SYNC_CPU_THREADS` | CTranslate2 threads (default: physical-core estimate, clamped to 4–16) |
+| `LRC_SYNC_NO_WARMUP` | skip the startup model warm-up |
+| `LRC_SYNC_WARMUP_MODEL` | model to warm up (default `medium`) |
+
+### Character-level vs line-level output
+
+Character-level sync (`words.json` + `output_sync.json`) is on by default. Turn
+it off when you only need the `.lrc`:
+
+- Web UI: **Character-level sync** checkbox
+- API: `character_level=false` on `POST /api/jobs` (the job then answers 404 on
+  `/api/jobs/{id}/words` and `/sync`)
+- CLI: `--line-level`
+
+The web UI also has a **Fast preset** checkbox (API: `fast=true`) that sends
+`beam_size=1, best_of=1` for a quicker, slightly less accurate run.
+
+Line-level is the honest choice for the `npu` method: character timings are
+interpolated inside each word's span, so whisper.cpp's wider word boundaries
+show up as karaoke drift.
 
 ### Check an LRCLIB entry
 
@@ -116,11 +201,36 @@ Select with `--method` (CLI) or the **Alignment method** dropdown (web UI).
 python check_publish.py --artist "Artist" --track "Song" --duration 215
 ```
 
+## NPU inference (Windows)
+
+On Ryzen AI 300-series laptops the Whisper encoder can run on the XDNA 2 NPU
+through `whisper.cpp`'s Vitis AI backend; the decoder stays on the CPU. Select
+`npu` as the alignment method (web UI or `--method npu`).
+
+Measured on this laptop, 120 s clip, same decode settings as the app:
+
+| path | wall | note |
+|---|---|---|
+| `npu` large-v3-turbo | 25 s | encoder on NPU |
+| `whisper` large-v3-turbo int8, 8 threads | 44 s + 7 s load | encoder on CPU |
+
+Line stamps land within 1 s of the `whisper` method on all 46 lines of that
+clip (median 0.11 s). Character-level output is not recommended with `npu`
+(word starts differ by 0.17 s median / 0.69 s p90, which is visible as karaoke
+drift), so the web UI unchecks character-level sync when you pick it.
+
+Only `base` and `large-v3-turbo` have a precompiled VitisAI encoder cache. Setup
+(`tools/npu_whisper/setup.ps1`), measurements and caveats:
+[docs/npu-whisper.md](docs/npu-whisper.md).
+
 ## API
 
-- `POST /api/jobs` — start an alignment job (file or YouTube URL), returns `{"job_id"}`; accepts an optional `method` field (`stable-ts`/`whisper`)
+- `POST /api/jobs` — start an alignment job (file or YouTube URL), returns `{"job_id"}`; accepts optional `method` (`stable-ts`/`whisper`/`npu`) and `character_level` (`true`/`false`) fields
 - `GET /api/jobs/{id}` — poll `{stage, percent, message, lrc, error}`
 - `POST /api/publish` — publish LRC to LRCLIB
+- `GET /api/lrcred` — fetch synced lyrics by ISRC or lrc.red URL
+- `GET /api/lrcred/search?q=...&after=...` — search lrc.red; `after` is the previous response's `next` cursor
+- `GET /api/paxsenix?id=...` — fetch synced lyrics from Paxsenix by Apple Music ID
 - Legacy: `POST /api/align`, `POST /api/youtube`
 
 ## Accuracy benchmark

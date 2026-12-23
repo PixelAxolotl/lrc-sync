@@ -6,7 +6,9 @@ Usage:
 """
 import argparse
 import logging
+import os
 import re
+import shutil
 import sys
 import tempfile
 from pathlib import Path
@@ -15,11 +17,6 @@ from typing import Optional
 from fastapi import FastAPI, File, Form, UploadFile
 from fastapi.responses import JSONResponse, PlainTextResponse
 from fastapi.staticfiles import StaticFiles
-
-import aligner
-from aligner import align
-from downloader import download_audio, download_audio_with_info
-from lrclib import publish_lrc
 
 import threading
 import uuid
@@ -44,14 +41,48 @@ _model_dl = {
 
 _JOB_POLL_PATH_RE = re.compile(r"^/api/jobs/[^/]+$")
 
+_STATIC_DIR = Path(__file__).parent / "static"
+
+
+def _asset_version() -> str:
+    """Cache-busting token for static JS: file mtime + size.
+
+    Computed at import; changing app.js requires a server restart (which is
+    how the app is deployed), and then the URL changes so browsers fetch the
+    new bundle instead of a year-old one.
+    """
+    try:
+        st = (_STATIC_DIR / "app.js").stat()
+        return f"{int(st.st_mtime)}-{st.st_size}"
+    except OSError:
+        return "0"
+
+
+APP_ASSET_VERSION = _asset_version()
+
 
 class NoCacheMiddleware(BaseHTTPMiddleware):
-    """Disable browser caching so UI updates always take effect immediately."""
+    """Keep API responses uncached, but let the browser cache static files.
+
+    The dashboard used to be re-downloaded on every visit because everything
+    got ``no-store``. API calls still must not be cached (job state changes),
+    while the JS bundle is versioned by a query string, so it can be cached
+    for good and revalidated only when the version changes.
+    """
 
     async def dispatch(self, request, call_next):
         response = await call_next(request)
-        response.headers["Cache-Control"] = "no-store"
         path = request.url.path
+        if path.startswith("/api/"):
+            response.headers["Cache-Control"] = "no-store"
+        elif request.method == "GET":
+            version = request.query_params.get("v")
+            if path.endswith(".js") and version and version == APP_ASSET_VERSION:
+                response.headers["Cache-Control"] = "public, max-age=31536000, immutable"
+            else:
+                # HTML and unversioned assets: store, but revalidate with the
+                # ETag/Last-Modified StaticFiles sends (usually a 304).
+                response.headers["Cache-Control"] = "no-cache"
         is_job_poll = (
             request.method == "GET"
             and _JOB_POLL_PATH_RE.match(path) is not None
@@ -75,10 +106,38 @@ job_words: dict = {}
 # Per-character sync JSON per finished job
 job_sync: dict = {}
 
-# Always produce words.json / output_sync.json outputs
+# Default for character-level outputs (words.json / output_sync.json). Each job
+# can override it: line-level runs skip building and keeping those payloads.
 CHARACTER_LEVEL = True
 
 DEBUG = False
+
+
+def _get_aligner():
+    """Load the audio stack only when an alignment operation needs it."""
+    import aligner
+    return aligner
+
+
+def align(*args, **kwargs):
+    """Lazy compatibility wrapper for the alignment pipeline.
+
+    Keeping this wrapper also preserves the existing ``server.align`` seam used
+    by callers and tests, while avoiding the import during UI startup.
+    """
+    return _get_aligner().align(*args, **kwargs)
+
+
+def download_audio_with_info(*args, **kwargs):
+    """Lazy wrapper kept as the server-level downloader seam."""
+    from downloader import download_audio_with_info as _download
+    return _download(*args, **kwargs)
+
+
+def download_audio(*args, **kwargs):
+    """Lazy wrapper kept as the server-level downloader seam."""
+    from downloader import download_audio as _download
+    return _download(*args, **kwargs)
 
 
 # Web UI HF-token prompt coordination
@@ -191,6 +250,7 @@ def _run_job(
     accept_threshold: float = 0.4,
     source_filename: str = None,
     method: str = "stable-ts",
+    character_level: bool = True,
 ):
     """Background worker: download (if URL) + align, storing progress."""
     _job_ctx.current_job_id = job_id
@@ -245,13 +305,20 @@ def _run_job(
                 # Surfaced to the UI: names the sync download and pre-fills
                 # the LRCLIB duration field.
                 "duration": getattr(result, "duration", None),
+                "timings": getattr(result, "timings", {}) or {},
                 "sync_filename": sync_filename(title, fallback=source_filename),
                 "stage": "done",
                 "percent": 100,
                 "message": "Done!",
             })
+        timings = getattr(result, "timings", {}) or {}
+        if timings:
+            summary = " ".join(
+                f"{key}={float(value):.2f}s" for key, value in timings.items()
+            )
+            _log("INFO", f"/api/jobs {job_id} timings {summary}")
         with jobs_lock:
-            if CHARACTER_LEVEL:
+            if character_level:
                 job_words[job_id] = [
                     {"word": w.word, "start": round(w.start, 3), "end": round(w.end, 3),
                      **({"confidence": round(w.confidence, 3)} if w.confidence is not None else {})}
@@ -298,8 +365,18 @@ async def create_job(
     accept_threshold: float = Form(0.4),
     method: str = Form("stable-ts"),
     hf_token: str = Form(None),
+    character_level: bool = Form(None),
+    fast: bool = Form(False),
 ):
     """Start an alignment job. Returns {"job_id": ...} immediately."""
+    if character_level is None:
+        # Omitted -> server default (--no-characterlevel sets it to False).
+        character_level = CHARACTER_LEVEL
+    if fast:
+        # Speed preset: greedy decode. best_of is irrelevant with beam_size=1
+        # unless temperature > 0, but keeping it at 1 avoids sampling.
+        beam_size = 1
+        best_of = 1
     if (audio is None or not audio.filename) and not url:
         from fastapi.responses import JSONResponse
         return JSONResponse(
@@ -317,10 +394,11 @@ async def create_job(
             "stage": "queued", "percent": 0,
             "message": "Queued...", "done": False,
             "lrc": None, "error": None, "warnings": [],
+            "character_level": bool(character_level),
         }
         job_cancel[job_id] = threading.Event()
 
-    aligner.TOKEN_PROVIDER = _ui_token_provider
+    _get_aligner().TOKEN_PROVIDER = _ui_token_provider
 
     cleanup_paths = []
     audio_path = None
@@ -330,7 +408,10 @@ async def create_job(
             delete=False, suffix=suffix,
             dir=tempfile.gettempdir(),
         ) as tmp:
-            tmp.write(await audio.read())
+            # Stream to disk in chunks: a full song is tens of MB and
+            # ``await audio.read()`` would hold all of it in memory per job.
+            audio.file.seek(0)
+            shutil.copyfileobj(audio.file, tmp, length=1024 * 1024)
             audio_path = tmp.name
         cleanup_paths.append(audio_path)
 
@@ -353,6 +434,7 @@ async def create_job(
             "cleanup_paths": cleanup_paths,
             "source_filename": audio.filename if audio is not None else None,
             "method": method,
+            "character_level": bool(character_level),
         },
         daemon=True,
     )
@@ -367,7 +449,7 @@ async def get_job(job_id: str):
         job = jobs.get(job_id)
         if job is None:
             return _unknown_job_response()
-        return dict(job, character_level=CHARACTER_LEVEL)
+        return dict(job, character_level=job.get("character_level", CHARACTER_LEVEL))
 
 
 @app.post("/api/token")
@@ -407,7 +489,7 @@ async def get_job_sync(job_id: str):
             return JSONResponse(status_code=409, content={"error": f"Job failed: {job['error']}"})
         if not job.get("done"):
             return JSONResponse(status_code=409, content={"error": "Job not done yet"})
-        if not CHARACTER_LEVEL:
+        if not job.get("character_level", CHARACTER_LEVEL):
             return JSONResponse(status_code=404, content={"error": "Character-level output disabled"})
         text = job_sync.get(job_id)
         if text is None:
@@ -428,7 +510,7 @@ async def get_job_words(job_id: str):
         if not job.get("done"):
             from fastapi.responses import JSONResponse
             return JSONResponse(status_code=409, content={"error": "Job not done yet"})
-        if not CHARACTER_LEVEL:
+        if not job.get("character_level", CHARACTER_LEVEL):
             from fastapi.responses import JSONResponse
             return JSONResponse(status_code=404, content={"error": "Character-level output disabled"})
         return {"words": job_words.get(job_id, [])}
@@ -506,6 +588,7 @@ async def download_all_models():
         _model_dl.update({"running": True, "current": None, "downloaded": [], "errors": {}, "done": False})
 
     def _worker():
+        aligner = _get_aligner()
         aligner.TOKEN_PROVIDER = _ui_token_provider
         for size in _MODEL_SIZES:
             with _model_dl_lock:
@@ -566,6 +649,73 @@ async def paxsenix_endpoint(id: str):
     return result
 
 
+@app.get("/api/lrcred/search")
+async def lrcred_search_endpoint(q: str = "", after: Optional[str] = None):
+    """Search the lrc.red catalogue, including its featured songs for empty q."""
+    from lrcred import LrcRedError, search_tracks
+
+    query = (q or "").strip()
+    if len(query) > 120:
+        return JSONResponse(status_code=400, content={"error": "Search query is too long"})
+    if after and not re.fullmatch(r"[A-Za-z0-9_-]{1,64}", after):
+        return JSONResponse(status_code=400, content={"error": "Invalid search cursor"})
+    try:
+        return search_tracks(query, after=after)
+    except LrcRedError as e:
+        return JSONResponse(status_code=e.status_code, content={"error": str(e)})
+
+
+@app.get("/api/lrcred")
+async def lrcred_endpoint(id: str):
+    """Fetch synced lyrics from lrc.red by ISRC or track URL.
+
+    Line-timed tracks return {"timing": "line", "lrc": ...};
+    word-timed tracks additionally return "syncJson" in output_sync.json shape.
+    """
+    from lrcred import (
+        LrcRedError,
+        extract_isrc,
+        fetch_track,
+        fetch_ttml,
+        parse_ttml,
+        to_lrc,
+        to_sync_json,
+    )
+
+    try:
+        isrc = extract_isrc(id)
+    except ValueError as e:
+        return JSONResponse(status_code=400, content={"error": str(e)})
+
+    try:
+        track = fetch_track(isrc)
+        if track.get("sync") == "none":
+            return JSONResponse(
+                status_code=404,
+                content={"error": "lrc.red has no synced lyrics for this track"},
+            )
+        parsed = parse_ttml(fetch_ttml(isrc), sync_hint=track.get("sync"))
+    except LrcRedError as e:
+        return JSONResponse(status_code=e.status_code, content={"error": str(e)})
+    except ValueError as e:
+        return JSONResponse(status_code=502, content={"error": str(e)})
+
+    result = {
+        "isrc": track.get("isrc") or isrc,
+        "title": track.get("title"),
+        "artist": track.get("artist"),
+        "album": track.get("album"),
+        "duration": track.get("duration"),
+        "page": track.get("page") or f"https://lrc.red/s/{isrc}",
+        "cover": track.get("cover"),
+        "timing": parsed["timing"],
+        "lrc": to_lrc(parsed),
+    }
+    if parsed["timing"] == "word":
+        result["syncJson"] = to_sync_json(parsed)
+    return result
+
+
 @app.get("/api/lookup")
 async def lookup_endpoint(artist: str = None, track: str = None, duration: float = None, id: int = None):
     """Fetch an LRCLIB record (by id, or by artist+track+duration).
@@ -604,7 +754,7 @@ async def publish_endpoint(
     album: str = Form(None),
 ):
     """Publish synced LRC to LRCLIB. Returns {"status", "id"}."""
-    from lrclib import lookup_record, validate_lrc
+    from lrclib import lookup_record, publish_lrc, validate_lrc
 
     if DEBUG:
         _log("INFO", f"/api/publish track={track!r} artist={artist!r} duration={duration!r} album={album!r} lrc_len={len(lrc)}")
@@ -671,7 +821,42 @@ async def search_endpoint(artist_name: str, track_name: str):
 # Serve static files (web UI)
 static_dir = Path(__file__).parent / "static"
 if static_dir.exists():
+    @app.get("/", include_in_schema=False)
+    def serve_index():
+        """Serve index.html with a versioned app.js URL.
+
+        The version lets the middleware mark the bundle immutable: without it
+        a long-lived cache could keep serving old JavaScript after an update.
+        """
+        from fastapi.responses import HTMLResponse
+
+        html = (static_dir / "index.html").read_text(encoding="utf-8")
+        html = html.replace('src="app.js"', f'src="app.js?v={APP_ASSET_VERSION}"')
+        return HTMLResponse(html)
+
     app.mount("/", StaticFiles(directory=static_dir, html=True), name="static")
+
+
+def start_model_warmup(model: str = "medium") -> None:
+    """Preload the default model in the background (best-effort, never fatal).
+
+    Only warms weights that are already on disk, so startup cannot trigger a
+    multi-GB download. Disable with ``LRC_SYNC_NO_WARMUP=1``; override the
+    model with ``LRC_SYNC_WARMUP_MODEL``.
+    """
+    if os.environ.get("LRC_SYNC_NO_WARMUP"):
+        return
+    model = os.environ.get("LRC_SYNC_WARMUP_MODEL", model)
+
+    def _warm():
+        try:
+            from backends import stablets_backend
+            if stablets_backend.warm_up(model):
+                _log("INFO", f"Warm-up: '{model}' ready for the first job.")
+        except Exception as e:  # warm-up must never break startup
+            _log("WARN", f"Model warm-up skipped: {e}")
+
+    threading.Thread(target=_warm, daemon=True, name="model-warmup").start()
 
 
 def main():
@@ -697,6 +882,8 @@ def main():
     global CHARACTER_LEVEL, DEBUG
     CHARACTER_LEVEL = bool(args.characterlevel)
     DEBUG = bool(args.debug)
+
+    start_model_warmup()
 
     if not args.no_browser:
         import threading
