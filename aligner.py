@@ -363,6 +363,22 @@ def _hf_snapshot_dir(name: str) -> Optional[Path]:
     return None
 
 
+def _size_mb(folders: list[Path]) -> float:
+    """Size of the files in these folders, counting each real file once.
+
+    The Hugging Face cache reaches one file through several symlinks.
+    """
+    sizes = {}
+    for folder in folders:
+        for f in folder.rglob("*"):
+            try:
+                if f.is_file():
+                    sizes[os.path.realpath(f)] = f.stat().st_size
+            except OSError:  # finished downloads are renamed while we look
+                continue
+    return sum(sizes.values()) / 1e6
+
+
 def _watch_download(name: str, progress_callback=None):
     """Report download growth/percentage in the background.
 
@@ -385,20 +401,7 @@ def _watch_download(name: str, progress_callback=None):
         nonlocal prev_mb
         while not stop.wait(2.0):
             try:
-                mb = 0.0
-                for root in watch:
-                    if root.is_file():
-                        try:
-                            mb += root.stat().st_size / 1e6
-                        except OSError:
-                            continue
-                    elif root.is_dir():
-                        for f in root.rglob("*"):
-                            if f.is_file():
-                                try:
-                                    mb += f.stat().st_size / 1e6
-                                except OSError:
-                                    continue
+                mb = _size_mb(watch)
                 if mb > prev_mb + 0.5:  # only report when it actually grows
                     pct = 0
                     if expected_mb:
