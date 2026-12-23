@@ -168,3 +168,26 @@ def test_negative_offset_keeps_timestamps_publishable(monkeypatch):
     lrc = aligner.align("x", "\n".join(SONG[:3]), language="en", offset=-5).lrc_text
     assert re.findall(r"\[(.*?)\]", lrc) == ["00:00.00", "00:00.01", "00:04.00"]
     assert not any(lrclib.validate_lrc(lrc).values())
+
+
+def _sung(text, start):
+    return [W(c, start + 0.3 * k, start + 0.3 * k + 0.3)
+            for k, c in enumerate(text)]
+
+
+def test_later_line_that_resembles_the_opening_does_not_take_its_place():
+    """The opening is misheard as something close to the last line. Matching
+    that line there would leave no words for all the lines before it."""
+    lyrics = ["abcde", "fghij", "klmno", "pqrst", "uvwxy", "ZZabZZ"]
+    heard = (_sung("ZZxbZZ", 28) + _sung("9" * 24, 31) + _sung("klmno", 45)
+             + _sung("pqrst", 50) + _sung("8" * 8, 60) + _sung("ZZabZZ", 120))
+    lines, _, spans = aligner.match_lyrics_to_words(lyrics, heard, return_spans=True)
+    assert [round(ln.start) for ln, s in zip(lines, spans) if s] == [45, 50, 120]
+    assert [s is not None for s in spans] == [False, False, True, True, False, True]
+
+
+def test_lines_can_share_one_transcribed_word():
+    heard = [W(w, float(k), k + 0.9)
+             for k, w in enumerate(["hello", "worldfoo", "bar"])]
+    _, _, spans = aligner.match_lyrics_to_words(["hello world", "foo bar"], heard, return_spans=True)
+    assert spans == [(0, 1), (1, 2)]
