@@ -2,6 +2,10 @@ let lrcResult = "";
 let lastJobId = "";
 let lastSyncFilename = "";
 let paxSyncJson = "";
+// What the app itself put in the upload form, so a new song can replace it
+// while anything the user typed is kept.
+let autoFilledLrc = null;
+let autoFilledDuration = null;
 let lastLrclibSearchResults = [];
 
 let displayedPercent = 0;
@@ -74,7 +78,16 @@ function showTab(name) {
     if (name === 'lrclib') {
         // Hand a freshly generated LRC over, but never clobber typed or loaded text.
         const box = document.getElementById('lrclibLrc');
-        if (box && !box.value.trim() && lrcResult) box.value = lrcResult;
+        const untouched = box && (!box.value.trim() || box.value === autoFilledLrc);
+        if (untouched && lrcResult && box.value !== lrcResult) {
+            const replaced = box.value.trim() !== '';
+            box.value = lrcResult;
+            autoFilledLrc = box.value;
+            updateLrcIssues();
+            document.getElementById('lrclibRetryBtn').style.display = 'none';
+            document.getElementById('lrclibStatus').textContent = replaced
+                ? 'Loaded the new lyrics. Check that the song name, artist and duration match.' : '';
+        }
         syncLrclibFields('search');
     }
     if (name === 'check') syncLrclibFields('lrclib');
@@ -97,12 +110,6 @@ function resetLanguageDropdown() {
         delete autoOpt.dataset.detectedApplied;
     }
     langSelect.value = "";
-}
-
-const hfTokenBox = document.getElementById("hfToken");
-if (hfTokenBox) {
-    if (localStorage.getItem("hfToken")) hfTokenBox.value = localStorage.getItem("hfToken");
-    hfTokenBox.addEventListener("input", () => localStorage.setItem("hfToken", hfTokenBox.value));
 }
 
 const lyricsBox = document.getElementById("lyrics");
@@ -147,13 +154,16 @@ function decodeLyrics(buffer) {
     return new TextDecoder().decode(buffer);
 }
 
+// [mm:ss] with an optional one- to three-digit fraction; mirrors lrclib.py.
+const TIME_TAG_RE = /\[(\d{1,3}):(\d{2})(?:[.:](\d{1,3}))?\]/;
+
 function validateLrc(text) {
     const duplicates = [], out_of_order = [];
     let prev = null, maxSoFar = null;
     text.split("\n").forEach((line, idx) => {
-        const m = line.match(/\[(\d{2}):(\d{2})\.(\d{2})\]/);
+        const m = line.match(TIME_TAG_RE);
         if (!m) return;
-        const t = (+m[1]) * 60 + (+m[2]) + (+m[3]) / 100;
+        const t = (+m[1]) * 60 + (+m[2]) + Number(`0.${m[3] || 0}`);
         if (prev !== null && t === prev) duplicates.push(idx + 1);
         else if (maxSoFar !== null && t < maxSoFar) out_of_order.push(idx + 1);
         prev = t;
@@ -225,7 +235,10 @@ if (downloadModelsBtn) {
         const st = document.getElementById("downloadModelsStatus");
         downloadModelsBtn.disabled = true;
         try {
-            const r = await fetch("/api/models/download-all", { method: "POST" });
+            const r = await fetch("/api/models/download-all", {
+                method: "POST",
+                body: new URLSearchParams({ method: document.getElementById("method").value }),
+            });
             if (!r.ok) {
                 const d = await r.json().catch(() => ({}));
                 throw new Error(d.error || "Failed to start download");
@@ -235,14 +248,6 @@ if (downloadModelsBtn) {
                 await new Promise((r2) => setTimeout(r2, 1000));
                 const s = await fetch("/api/models/download-status");
                 const d = await s.json();
-                if (d.need_token) {
-                    const ov = document.getElementById("tokenOverlay");
-                    const msg = document.getElementById("tokenMsg");
-                    if (msg) msg.textContent = `Model "${d.need_token}" is not downloaded. Enter an HF token to continue, or continue without one.`;
-                    if (ov) ov.style.display = "flex";
-                    await new Promise((r2) => { window._tokenResolved = r2; });
-                    continue;
-                }
                 if (st) {
                     if (d.running) {
                         st.textContent = `Downloading '${d.current || "..."}'... (${(d.downloaded || []).length}/${d.total} done)`;
@@ -260,28 +265,6 @@ if (downloadModelsBtn) {
             downloadModelsBtn.disabled = false;
         }
     });
-}
-
-async function submitHfToken(withToken) {
-    const ov = document.getElementById("tokenOverlay");
-    const input = document.getElementById("tokenInput");
-    const token = withToken && input ? input.value.trim() : "";
-    try {
-        const fd = new FormData();
-        fd.append("token", token);
-        await fetch("/api/token", { method: "POST", body: fd });
-    } catch (e) {}
-    if (ov) ov.style.display = "none";
-    if (!withToken) {
-        const error = document.getElementById("error");
-        if (error) error.textContent = "Continuing without HF token — download may fail for gated models.";
-    }
-    // Resume the job poll that is waiting on the token prompt.
-    if (window._tokenResolved) {
-        const r = window._tokenResolved;
-        window._tokenResolved = null;
-        r();
-    }
 }
 
 async function cancelJob() {
@@ -347,8 +330,12 @@ async function align() {
     if (language) formData.append("language", language);
     formData.append("offset", offset);
     formData.append("temperature", temperature);
-    formData.append("beam_size", beamSize);
-    formData.append("best_of", bestOf);
+    // Only when moved: each method has its own defaults, and forcing 5 on
+    // stable-ts makes it slower than the setup that was benchmarked.
+    for (const [id, name, value] of [["beamSize", "beam_size", beamSize], ["bestOf", "best_of", bestOf]]) {
+        const slider = document.getElementById(id);
+        if (slider.value !== slider.defaultValue) formData.append(name, value);
+    }
     formData.append("separate_vocals", document.getElementById("separateVocals").checked);
     // Matching knobs: server defaults are the tuned values, so only send
     // overrides when the user has actually changed them.
@@ -372,9 +359,6 @@ async function align() {
             throw new Error(errData.error || `Server error: ${response.status}`);
         }
         const { job_id } = await response.json();
-        window._tokenAskedForJob = false;
-        window._tokenJobModel = null;
-        window._tokenResolved = null;
         lastJobId = job_id;
         // Reset per-run state so a previous song's name can't leak into this one.
         lastSyncFilename = "";
@@ -402,21 +386,6 @@ async function align() {
                 const cancelBtn = document.getElementById("cancelBtn");
                 if (cancelBtn) cancelBtn.style.display = "none";
                 return;
-            }
-            if (job.need_token) {
-                if (window._tokenJobModel !== job.need_token) {
-                    window._tokenJobModel = job.need_token;
-                    const ov = document.getElementById("tokenOverlay");
-                    const msg = document.getElementById("tokenMsg");
-                    if (msg) msg.textContent = `Model "${job.need_token}" is not downloaded. Enter an HF token to continue, or continue without one.`;
-                    if (ov) ov.style.display = "flex";
-                    // Wait for the user to resolve the token prompt, then
-                    // resume polling this job instead of leaving the UI stuck.
-                    await new Promise((r) => { window._tokenResolved = r; });
-                }
-                continue;
-            } else {
-                window._tokenJobModel = null;
             }
             if (job.detected_language) {
                 const langSelect = document.getElementById("language");
@@ -475,8 +444,9 @@ function autofillDuration(duration) {
     const field = document.getElementById("lrclibDuration");
     if (!field) return;
     const current = parseFloat(field.value);
-    if (current && current > 0) return;
+    if (current && current > 0 && field.value !== autoFilledDuration) return;
     field.value = Math.round(duration);
+    autoFilledDuration = field.value;
     const hint = document.getElementById("lrclibDurationHint");
     if (hint) hint.textContent = `auto-filled from audio length (${duration.toFixed(1)}s)`;
     syncLrclibFields("lrclib");
@@ -641,6 +611,7 @@ async function publishToLrclib() {
         publishStatus.textContent = data.status === "published" && data.id
             ? `Published! ID: ${data.id}`
             : "Submitted — not yet visible on LRCLIB, retry search in a bit.";
+        if (!TIME_TAG_RE.test(lrc)) publishStatus.textContent += " (as plain lyrics: no timestamps found)";
         if (!data.id && retryBtn) retryBtn.style.display = "block";
     } catch (e) {
         publishStatus.textContent = `Publish failed: ${e.message}`;

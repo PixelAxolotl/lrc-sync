@@ -39,25 +39,47 @@ def _urlopen_with_retries(req, timeout=30, action="request"):
     )
 
 
+# [mm:ss], [mm:ss.x], [mm:ss.xx] or [mm:ss.xxx]; some files write [mm:ss:xx].
+_TIME_TAG_RE = re.compile(r"\[(\d{1,3}):(\d{2})(?:[.:](\d{1,3}))?\]")
+# Per-word tags of "enhanced" LRC: <mm:ss.xx>
+_WORD_TAG_RE = re.compile(r"<\d{1,3}:\d{2}(?:[.:]\d{1,3})?>")
+# Known ID tags only, so a section header like [Chorus: Anna] is kept.
+_ID_TAG_RE = re.compile(
+    r"^\s*\[(?:ar|ti|al|au|by|la|re|ve|lr|tool|offset|length|#)\s*:.*\]\s*$", re.I)
+
+
+def _tag_seconds(match) -> float:
+    fraction = match.group(3) or "0"
+    return (int(match.group(1)) * 60 + int(match.group(2))
+            + int(fraction) / 10 ** len(fraction))
+
+
+def has_timestamps(lrc_text: str) -> bool:
+    """True when the text holds at least one line timestamp."""
+    return _TIME_TAG_RE.search(lrc_text) is not None
+
+
 def strip_timestamps(lrc_text: str) -> str:
-    """Remove [mm:ss.xx] tags to produce plain lyrics."""
+    """Remove time tags and ID tags ([ar:...]) to produce plain lyrics."""
     lines = []
-    for line in lrc_text.split("\n"):
-        plain = re.sub(r"\[\d{2}:\d{2}\.\d{2}\]", "", line).strip()
+    for line in lrc_text.splitlines():
+        if _ID_TAG_RE.match(line):
+            continue
+        plain = _WORD_TAG_RE.sub("", _TIME_TAG_RE.sub("", line)).strip()
         if plain:
             lines.append(plain)
     return "\n".join(lines)
 
 
 def validate_lrc(lrc_text: str) -> dict:
-    """Check per-line first [mm:ss.xx] tag for duplicates and time-order."""
+    """Check each line's first time tag for duplicates and time-order."""
     duplicates, out_of_order = [], []
     prev, max_so_far = None, None
     for i, line in enumerate(lrc_text.split("\n"), 1):
-        m = re.search(r"\[(\d{2}):(\d{2})\.(\d{2})\]", line)
+        m = _TIME_TAG_RE.search(line)
         if not m:
             continue
-        t = int(m.group(1)) * 60 + int(m.group(2)) + int(m.group(3)) / 100
+        t = _tag_seconds(m)
         if prev is not None and t == prev:
             duplicates.append(i)
         elif max_so_far is not None and t < max_so_far:
@@ -125,13 +147,13 @@ def publish_lrc(
     progress_callback=None,
 ) -> dict:
     """
-    Publish synced lyrics to LRCLIB.
+    Publish lyrics to LRCLIB: synced when they carry timestamps, else plain.
 
     Args:
         track_name: Title of the track
         artist_name: Track's artist name
         duration: Track duration in seconds
-        lrc_text: Synced LRC text
+        lrc_text: Synced LRC text, or plain lyrics
         album_name: Optional album name
 
     Returns:
@@ -153,12 +175,18 @@ def publish_lrc(
     if not lrc_text.strip():
         raise ValueError("LRC text is empty")
 
+    plain_lyrics = strip_timestamps(lrc_text)
+    if not plain_lyrics:
+        # LRCLIB stores a track without any lyrics as instrumental.
+        raise ValueError("The LRC has no lyric text")
+
     payload = {
         "trackName": track_name.strip(),
         "artistName": artist_name.strip(),
         "duration": duration,
-        "plainLyrics": strip_timestamps(lrc_text),
-        "syncedLyrics": lrc_text,
+        "plainLyrics": plain_lyrics,
+        # Untimed text must not be stored as synced lyrics.
+        "syncedLyrics": lrc_text if has_timestamps(lrc_text) else "",
     }
     # NOTE: albumName is required by the server despite docs marking it
     # optional — always include it (empty string when unknown).
@@ -188,7 +216,7 @@ def publish_lrc(
                 # LRCLIB returns 2xx with an empty body on success, but that
                 # only means accepted — verify the record is actually visible.
                 try:
-                    record = lookup_record(track_name, artist_name, duration)
+                    record = lookup_record(artist_name, track_name, duration)
                 except RuntimeError:
                     record = None
                 if record and record.get("id") is not None:

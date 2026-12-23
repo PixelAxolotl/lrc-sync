@@ -14,7 +14,7 @@ from pathlib import Path
 
 from aligner import align, _build_initial_prompt, words_to_json
 from logger import log
-from downloader import download_audio
+from downloader import discard_download, download_audio
 
 
 def _save_text(path, text, label):
@@ -44,11 +44,11 @@ def main():
         "--output-words", help="Output word-level timestamps JSON file path"
     )
     add(
-        "--output-sync", help="Output character-level sync JSON file path (default: output_sync.json next to --output)"
+        "--output-sync", help="Output character-level sync JSON file path (see also --characterlevel)"
     )
     add(
         "--characterlevel", action="store_true",
-        help="Enable word/character-level JSON outputs (words.json, output_sync.json)"
+        help="Also write words.json and output_sync.json next to --output"
     )
     add(
         "--model", "-m", default="medium",
@@ -71,11 +71,13 @@ def main():
                         help="Separate vocals with Demucs before transcribing (requires demucs)")
     add("--initial-prompt", action="store_true",
                         help="Bias Whisper with the lyrics as decoder prompt (off by default; hurts small models)")
-    add("--beam-size", type=int, default=5,
-                        help="Whisper beam size (default 5; higher is slower "
-                             "and measured no better on Japanese)")
-    add("--best-of", type=int, default=5,
-                        help="Whisper best_of (default 5)")
+    add("--beam-size", type=int, default=None,
+                        help="Whisper beam size (default: 5 for whisper, off for "
+                             "stable-ts; higher is slower and measured no better "
+                             "on Japanese)")
+    add("--best-of", type=int, default=None,
+                        help="Candidates to sample when temperature is above 0 "
+                             "(default: 5 for whisper, off for stable-ts)")
     add(
         "--similarity", default="bigram",
         choices=["bigram", "sets", "both"],
@@ -108,13 +110,23 @@ def main():
  
     args = parser.parse_args()
 
+    # Fail before the slow alignment, not after it.
+    if args.publish and not (args.track and args.artist
+                             and args.duration and args.duration > 0):
+        parser.error("--publish requires --track, --artist, and a positive --duration")
+
+    # Redirected stdout on Windows uses a legacy code page that cannot encode
+    # most lyrics.
+    if hasattr(sys.stdout, "reconfigure"):
+        sys.stdout.reconfigure(encoding="utf-8")
+
     # Validate lyrics file
     if not Path(args.lyrics).exists():
         log("ERROR", f"Lyrics file not found: {args.lyrics}", file=sys.stderr)
         sys.exit(1)
 
     # Read lyrics
-    lyrics_text = Path(args.lyrics).read_text(encoding="utf-8")
+    lyrics_text = Path(args.lyrics).read_text(encoding="utf-8-sig")
 
     # Get audio: download from YouTube or use local file
     temp_audio = None
@@ -162,26 +174,28 @@ def main():
         if args.output:
             _save_text(args.output, result.lrc_text, "LRC")
         else:
-            print(result.lrc_text)
+            print(result.lrc_text, end="")
 
-        if args.output_words:
-            _save_text(args.output_words, words_to_json(result.words), "Words JSON")
+        out_dir = Path(args.output).parent if args.output else Path(".")
+        words_out_path = args.output_words
+        if not words_out_path and args.characterlevel:
+            words_out_path = out_dir / "words.json"
+        if words_out_path:
+            _save_text(words_out_path, words_to_json(result.words), "Words JSON")
 
-        if args.output_sync:
-            sync_out_path = Path(args.output_sync)
-        elif args.output:
-            sync_out_path = Path(args.output).with_name("output_sync.json")
-        else:
-            sync_out_path = Path("output_sync.json")
-        if result.sync_text:
+        sync_out_path = args.output_sync
+        if not sync_out_path and args.characterlevel:
+            sync_out_path = out_dir / "output_sync.json"
+        if sync_out_path and result.sync_text:
             _save_text(sync_out_path, result.sync_text, "Character sync JSON")
 
         # Publish to LRCLIB
         if args.publish:
-            if not args.track or not args.artist or not args.duration:
-                log("ERROR", "--publish requires --track, --artist, and --duration", file=sys.stderr)
+            from lrclib import publish_lrc, validate_lrc
+            problems = validate_lrc(result.lrc_text)
+            if problems["duplicates"] or problems["out_of_order"]:
+                log("ERROR", f"Not published: timestamps must be strictly increasing ({problems})")
                 sys.exit(1)
-            from lrclib import publish_lrc
             log("INFO", "Publishing to LRCLIB...", file=sys.stderr)
             publish_lrc(
                 track_name=args.track,
@@ -193,8 +207,8 @@ def main():
             log("INFO", "Published to LRCLIB.", file=sys.stderr)
     finally:
         # Clean up temp file
-        if temp_audio and Path(temp_audio).exists():
-            Path(temp_audio).unlink()
+        if temp_audio:
+            discard_download(temp_audio)
 
 
 if __name__ == "__main__":

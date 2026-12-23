@@ -13,7 +13,6 @@ the LRCLIB benchmark surfaced as real bugs:
 import sys
 import os
 
-sys.path.insert(0, os.path.abspath(".."))
 
 import aligner
 
@@ -91,3 +90,9 @@ def test_consecutive_unmatched_lines_do_not_stack_into_a_ramp():
 def test_normalize_folds_fullwidth_forms():
     assert aligner._normalize("ＴＯＫＩＯ") == aligner._normalize("TOKIO")
     assert aligner._normalize("ＡＢＣ　ＤＥＦ") == aligner._normalize("ABC DEF")
+
+def test_pasted_lrc_tags_are_dropped(monkeypatch):
+    monkeypatch.setattr(aligner, "get_backend", lambda m: lambda *a, **k: [W("foo", 3, 4)])
+    monkeypatch.setattr(aligner, "convert_to_wav", lambda p: "missing.wav")
+    res = aligner.align("x", "[ar:X]\r\n[00:12.00]foo\r\n", language="en")
+    assert res.lrc_text == "[00:03.00]foo\n"

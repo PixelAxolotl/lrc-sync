@@ -2,6 +2,7 @@
 Locate ffmpeg, downloading a local copy on Windows if it's missing.
 """
 
+import os
 import shutil
 import urllib.request
 import zipfile
@@ -62,6 +63,11 @@ def ensure_ffmpeg() -> str:
     path = find_ffmpeg()
     if path:
         return path
+    if os.name != "nt":
+        # The automatic download is a Windows build.
+        raise RuntimeError(
+            "ffmpeg not found. Install it with your package manager, "
+            "e.g. 'brew install ffmpeg' or 'sudo apt install ffmpeg'.")
     try:
         return _download_ffmpeg()
     except Exception as e:

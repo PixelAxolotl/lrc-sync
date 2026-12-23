@@ -28,11 +28,6 @@ words*.json
 # Local launcher variants
 run_server_*.bat
 
-# Local tests (not tracked)
-test/
-
-pytest.ini
-
 # Build artifacts
 *.egg-info/
 # Runtime logs
