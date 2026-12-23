@@ -235,7 +235,10 @@ if (downloadModelsBtn) {
         const st = document.getElementById("downloadModelsStatus");
         downloadModelsBtn.disabled = true;
         try {
-            const r = await fetch("/api/models/download-all", { method: "POST" });
+            const r = await fetch("/api/models/download-all", {
+                method: "POST",
+                body: new URLSearchParams({ method: document.getElementById("method").value }),
+            });
             if (!r.ok) {
                 const d = await r.json().catch(() => ({}));
                 throw new Error(d.error || "Failed to start download");
@@ -327,8 +330,12 @@ async function align() {
     if (language) formData.append("language", language);
     formData.append("offset", offset);
     formData.append("temperature", temperature);
-    formData.append("beam_size", beamSize);
-    formData.append("best_of", bestOf);
+    // Only when moved: each method has its own defaults, and forcing 5 on
+    // stable-ts makes it slower than the setup that was benchmarked.
+    for (const [id, name, value] of [["beamSize", "beam_size", beamSize], ["bestOf", "best_of", bestOf]]) {
+        const slider = document.getElementById(id);
+        if (slider.value !== slider.defaultValue) formData.append(name, value);
+    }
     formData.append("separate_vocals", document.getElementById("separateVocals").checked);
     // Matching knobs: server defaults are the tuned values, so only send
     // overrides when the user has actually changed them.
