@@ -65,6 +65,9 @@ def align_audio(audio_path, lines, lang, model_size, progress_callback=None,
     res = model.transcribe(
         _whisper_audio_input(audio_path), language=lang, word_timestamps=True,
         progress_callback=_st_cb,
+        # Same reason as in transcribe_with_whisper: on sung music one
+        # hallucination fed back as context can loop for the whole track.
+        condition_on_previous_text=False,
         **_decode_options(temperature, beam_size, best_of, initial_prompt))
     words = []
     for seg in getattr(res, "segments", []) or []:
