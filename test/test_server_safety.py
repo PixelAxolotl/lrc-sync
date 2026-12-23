@@ -5,6 +5,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 import aligner
+import lrclib
 import server
 
 PUBLISH = dict(track="t", artist="a", duration="10", lrc="[00:01.00]x")
@@ -37,7 +38,7 @@ def test_slow_publish_does_not_block_other_requests(client, monkeypatch):
         started.set()
         assert release.wait(5)
         return {"id": 1}
-    monkeypatch.setattr(server, "publish_lrc", slow)
+    monkeypatch.setattr(lrclib, "publish_lrc", slow)
     t = threading.Thread(target=lambda: client.post("/api/publish", data=PUBLISH))
     t.start()
     assert started.wait(5)
@@ -59,7 +60,7 @@ def test_slow_publish_does_not_block_other_requests(client, monkeypatch):
     ({"Host": "[::1]:8000"}, 200),
 ])
 def test_other_websites_are_blocked(client, monkeypatch, headers, status):
-    monkeypatch.setattr(server, "publish_lrc", lambda **k: {"id": 1})
+    monkeypatch.setattr(lrclib, "publish_lrc", lambda **k: {"id": 1})
     assert client.post("/api/publish", data=PUBLISH, headers=headers).status_code == status
 
 

@@ -1,17 +1,27 @@
 let lrcResult = "";
 let lastJobId = "";
 let lastSyncFilename = "";
-let paxSyncJson = "";
+let externalSyncJson = "";
+let externalSyncFilename = "";
 // What the app itself put in the upload form, so a new song can replace it
 // while anything the user typed is kept.
 let autoFilledLrc = null;
 let autoFilledDuration = null;
 let lastLrclibSearchResults = [];
+let lastPublishedLrclibId = "";
+let lrcredSearchNext = null;
+let lrcredSearchQuery = "";
 
 let displayedPercent = 0;
 let targetPercent = 0;
 let rafId = null;
 let lastFrameAt = 0;
+
+// Browsers restore checkboxes on reload; keep what depends on them in step.
+document.addEventListener("DOMContentLoaded", () => {
+    updateFastMode();
+    updateCharacterLevelHint();
+});
 
 function animateProgress() {
     if (rafId !== null) return;
@@ -61,6 +71,7 @@ function showTab(name) {
         main: 'tabMainPanel',
         advanced: 'tabAdvancedPanel',
         paxsenix: 'tabPaxsenixPanel',
+        lrcred: 'tabLrcRedPanel',
         lrclib: 'tabLrclibPanel',
         check: 'tabCheckPanel',
     };
@@ -70,6 +81,7 @@ function showTab(name) {
     document.getElementById('tabMain').classList.toggle('active', name === 'main');
     document.getElementById('tabAdvanced').classList.toggle('active', name === 'advanced');
     document.getElementById('tabPaxsenix').classList.toggle('active', name === 'paxsenix');
+    document.getElementById('tabLrcRed').classList.toggle('active', name === 'lrcred');
     document.getElementById('tabLrclib').classList.toggle('active', name === 'lrclib');
     document.getElementById('tabCheck').classList.toggle('active', name === 'check');
     // Whisper controls only belong to the alignment flow.
@@ -107,6 +119,20 @@ function showDetectedLanguage(code) {
     const auto = options.find((o) => o.value === "");
     const match = options.find((o) => o.value && o.value === code);
     auto.text = code ? `Auto-detect (${match ? match.text : code} detected)` : "Auto-detect";
+}
+
+function updateFastMode() {
+    const fast = document.getElementById("fastMode").checked;
+    // Greedy decode ignores these, so grey them out instead of pretending
+    // they still apply.
+    for (const id of ["beamSize", "bestOf"]) document.getElementById(id).disabled = fast;
+}
+
+function updateCharacterLevelHint() {
+    const on = document.getElementById("characterLevel").checked;
+    document.getElementById("characterLevelRow").style.display = on ? "none" : "block";
+    document.getElementById("characterLevelHint").textContent = on ? "" :
+        "Line-level only: returns the .lrc and its timestamps. No words.json or output_sync.json.";
 }
 
 const lyricsBox = document.getElementById("lyrics");
@@ -306,6 +332,7 @@ async function align() {
     const temperature = parseFloat(document.getElementById("temperature").value) || 0;
     const beamSize = parseInt(document.getElementById("beamSize").value, 10) || 5;
     const bestOf = parseInt(document.getElementById("bestOf").value, 10) || 5;
+    const characterLevel = document.getElementById("characterLevel")?.checked !== false;
 
     const status = document.getElementById("status");
     const error = document.getElementById("error");
@@ -331,6 +358,10 @@ async function align() {
     resultCard.style.display = "none";
     showDetectedLanguage(null);
     showProgress(0, "Starting...");
+    const wordsBtnAtStart = document.getElementById("wordsBtn");
+    const syncBtnAtStart = document.getElementById("syncBtn");
+    if (wordsBtnAtStart) wordsBtnAtStart.style.display = characterLevel ? "" : "none";
+    if (syncBtnAtStart) syncBtnAtStart.style.display = characterLevel ? "" : "none";
 
     // Build form data (one endpoint handles both file and YouTube)
     const formData = new FormData();
@@ -352,6 +383,8 @@ async function align() {
         if (slider.value !== slider.defaultValue) formData.append(name, value);
     }
     formData.append("separate_vocals", document.getElementById("separateVocals").checked);
+    formData.append("character_level", characterLevel ? "true" : "false");
+    if (document.getElementById("fastMode")?.checked) formData.append("fast", "true");
     // Matching knobs: server defaults are the tuned values, so only send
     // overrides when the user has actually changed them.
     const simEl = document.getElementById("similarity");
@@ -381,9 +414,10 @@ async function align() {
         const cancelBtn = document.getElementById("cancelBtn");
         if (cancelBtn) cancelBtn.style.display = "block";
 
-        // Poll until done
+        // Poll until done. 500 ms feels live and halves the request count
+        // versus the old 250 ms loop.
         while (true) {
-            await new Promise((r) => setTimeout(r, 250));
+            await new Promise((r) => setTimeout(r, 500));
             const job = await pollJob(job_id);
 
             if (job.stage === "error" || job.error) {
@@ -416,10 +450,14 @@ async function align() {
                 const cancelBtn = document.getElementById("cancelBtn");
                 if (cancelBtn) cancelBtn.style.display = "none";
                 lrcResult = job.lrc || "";
-                paxSyncJson = "";
+                externalSyncJson = "";
+                externalSyncFilename = "";
+                setResultCredit("");
                 result.textContent = lrcResult;
                 resultCard.style.display = "block";
                 status.textContent = "Done!";
+                const syncBtn = document.getElementById("syncBtn");
+                if (syncBtn) syncBtn.onclick = downloadSync;
                 if (job.warnings && job.warnings.length) {
                     status.textContent += " (" + job.warnings.join("; ") + ")";
                 }
@@ -460,18 +498,55 @@ function updateSyncButtonLabel(filename) {
     if (btn) btn.textContent = `Download ${filename}`;
 }
 
+async function saveContent(content, filename, type = "text/plain") {
+    // The native desktop build exposes a Save As dialog through pywebview.
+    if (window.pywebview && window.pywebview.api && window.pywebview.api.save_file) {
+        return await window.pywebview.api.save_file(filename, content);
+    }
+    saveBlob(new Blob([content], { type }), filename);
+    return true;
+}
+
+function showPublishedId(status, id) {
+    lastPublishedLrclibId = String(id || "");
+    status.innerHTML = `Published! ID: <code>${escHtml(lastPublishedLrclibId)}</code> ` +
+        `<button type="button" class="download-btn inline-action" onclick="copyPublishedLrclibId()">Copy ID</button>`;
+}
+
+async function copyPublishedLrclibId() {
+    if (!lastPublishedLrclibId) return;
+    try {
+        await navigator.clipboard.writeText(lastPublishedLrclibId);
+    } catch (e) {
+        const box = document.createElement("textarea");
+        box.value = lastPublishedLrclibId;
+        document.body.appendChild(box);
+        box.select();
+        document.execCommand("copy");
+        box.remove();
+    }
+}
+
 function saveBlob(blob, filename) {
     const url = URL.createObjectURL(blob);
     const a = document.createElement("a");
     a.href = url;
     a.download = filename;
+    // Some embedded browsers (including the desktop pywebview window) do not
+    // start a download for an unattached anchor.  Attach it briefly so the
+    // browser handles the click exactly like a normal download link.
+    a.style.display = "none";
+    document.body.appendChild(a);
     a.click();
-    URL.revokeObjectURL(url);
+    a.remove();
+    // Revoking the object URL synchronously can cancel the download before
+    // Chromium/WebView has consumed it.
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
 }
 
 function downloadLRC() {
     if (!lrcResult) return;
-    saveBlob(new Blob([lrcResult], { type: "text/plain" }), "lyrics.lrc");
+    saveContent(lrcResult, "lyrics.lrc", "text/plain");
 }
 
 async function downloadWords() {
@@ -480,9 +555,11 @@ async function downloadWords() {
     const status = document.getElementById("status");
     try {
         const response = await fetch(`/api/jobs/${lastJobId}/words`);
-        if (!response.ok) throw new Error(`Server error: ${response.status}`);
-        const blob = await response.blob();
-        saveBlob(blob, "words.json");
+        if (!response.ok) {
+            const detail = await response.text();
+            throw new Error(detail || `Server error: ${response.status}`);
+        }
+        await saveContent(await response.text(), "words.json", "application/json");
     } catch (e) {
         if (status) status.textContent = `Words download failed: ${e.message}`;
     }
@@ -494,17 +571,71 @@ async function downloadSync() {
     const status = document.getElementById("status");
     try {
         const response = await fetch(`/api/jobs/${lastJobId}/sync`);
-        if (!response.ok) throw new Error(`Server error: ${response.status}`);
-        const blob = await response.blob();
-        saveBlob(blob, lastSyncFilename || "audio_sync.json");
+        if (!response.ok) {
+            const detail = await response.text();
+            throw new Error(detail || `Server error: ${response.status}`);
+        }
+        await saveContent(await response.text(), lastSyncFilename || "audio_sync.json", "application/json");
     } catch (e) {
         if (status) status.textContent = `Sync download failed: ${e.message}`;
     }
 }
 
-async function downloadPaxSync() {
-    if (!paxSyncJson) return;
-    saveBlob(new Blob([paxSyncJson], { type: "application/json" }), "paxsenix_sync.json");
+function setResultCredit(text, url) {
+    const el = document.getElementById("resultCredit");
+    if (!el) return;
+    el.textContent = "";
+    el.style.display = text ? "block" : "none";
+    if (!text) return;
+    let href = "";
+    try {
+        const parsed = new URL(url, window.location.origin);
+        if (parsed.protocol === "http:" || parsed.protocol === "https:") href = parsed.href;
+    } catch {
+        // Invalid URLs fall back to plain credit text.
+    }
+    if (href) {
+        const link = document.createElement("a");
+        link.href = href;
+        link.target = "_blank";
+        link.rel = "noopener";
+        link.textContent = text;
+        el.appendChild(link);
+    } else {
+        el.textContent = text;
+    }
+}
+
+function showExternalResult({ lrc, syncJson, syncFilename, badge, badgeText, credit, creditUrl }) {
+    lrcResult = lrc || "";
+    externalSyncJson = syncJson || "";
+    externalSyncFilename = syncFilename || "";
+    lastJobId = "";
+
+    const result = document.getElementById("result");
+    const resultCard = document.getElementById("resultCard");
+    result.textContent = lrcResult;
+    resultCard.style.display = "block";
+    if (badge) badge.textContent = badgeText || "";
+    setResultCredit(credit || "", creditUrl || "");
+
+    const wordsBtn = document.getElementById("wordsBtn");
+    const syncBtn = document.getElementById("syncBtn");
+    if (wordsBtn) wordsBtn.style.display = "none";
+    if (syncBtn) {
+        if (externalSyncJson) {
+            syncBtn.style.display = "";
+            syncBtn.onclick = downloadExternalSync;
+            updateSyncButtonLabel(externalSyncFilename);
+        } else {
+            syncBtn.style.display = "none";
+        }
+    }
+}
+
+async function downloadExternalSync() {
+    if (!externalSyncJson) return;
+    await saveContent(externalSyncJson, externalSyncFilename || "external_sync.json", "application/json");
 }
 
 async function fetchPaxsenix() {
@@ -514,7 +645,6 @@ async function fetchPaxsenix() {
     const badge = document.getElementById("paxBadge");
     const btn = document.getElementById("paxFetchBtn");
     const resultCard = document.getElementById("resultCard");
-    const result = document.getElementById("result");
 
     if (!input) {
         error.textContent = "Paste an Apple Music track URL or ID.";
@@ -529,25 +659,136 @@ async function fetchPaxsenix() {
         const data = await response.json().catch(() => ({}));
         if (!response.ok) throw new Error(data.error || `Server error: ${response.status}`);
 
-        lrcResult = data.lrc || "";
-        paxSyncJson = data.syncJson || "";
-        lastJobId = "";
-        result.textContent = lrcResult;
-        resultCard.style.display = "block";
-        if (badge) badge.textContent = data.timing === "word" ? "Word-timed: LRC + char sync" : "Line-timed: LRC only";
+        showExternalResult({
+            lrc: data.lrc,
+            syncJson: data.syncJson,
+            syncFilename: "paxsenix_sync.json",
+            badge,
+            badgeText: data.timing === "word" ? "Word-timed: LRC + char sync" : "Line-timed: LRC only",
+            credit: "Lyrics via Paxsenix",
+            creditUrl: "https://lyrics.paxsenix.org",
+        });
+        status.textContent = "Done! Scroll down to download or publish.";
+        resultCard.scrollIntoView({ behavior: "smooth", block: "start" });
+    } catch (e) {
+        status.textContent = "";
+        error.textContent = `Error: ${e.message}`;
+    } finally {
+        btn.disabled = false;
+    }
+}
 
-        const wordsBtn = document.getElementById("wordsBtn");
-        const syncBtn = document.getElementById("syncBtn");
-        if (wordsBtn) wordsBtn.style.display = "none";
-        if (syncBtn) {
-            if (paxSyncJson) {
-                syncBtn.style.display = "";
-                syncBtn.onclick = downloadPaxSync;
-                updateSyncButtonLabel("paxsenix_sync.json");
-            } else {
-                syncBtn.style.display = "none";
-            }
+function formatDuration(seconds) {
+    if (!seconds || !isFinite(seconds)) return "";
+    const total = Math.round(Number(seconds));
+    return `${Math.floor(total / 60)}:${String(total % 60).padStart(2, "0")}`;
+}
+
+function renderLrcRedHits(hits, append) {
+    const box = document.getElementById("lrcredResults");
+    if (!append) box.textContent = "";
+    for (const hit of hits) {
+        const button = document.createElement("button");
+        button.type = "button";
+        button.className = "lrcred-hit";
+
+        const title = document.createElement("span");
+        title.className = "lrcred-hit-title";
+        title.textContent = hit.title || "Untitled";
+
+        const meta = document.createElement("span");
+        meta.className = "lrcred-hit-meta";
+        meta.textContent = [hit.artist, hit.album, hit.year, formatDuration(hit.duration)]
+            .filter(Boolean)
+            .join(" · ");
+
+        if (hit.byModel) {
+            const model = document.createElement("span");
+            model.className = "lrcred-model";
+            model.textContent = typeof hit.byModel === "string" ? hit.byModel : "AI-synced";
+            meta.appendChild(model);
         }
+
+        button.append(title, meta);
+        button.addEventListener("click", () => fetchLrcRed(hit.isrc || ""));
+        box.appendChild(button);
+    }
+}
+
+async function searchLrcRed(more = false) {
+    const input = document.getElementById("lrcredQuery");
+    const status = document.getElementById("lrcredSearchStatus");
+    const error = document.getElementById("lrcredSearchError");
+    const btn = document.getElementById("lrcredSearchBtn");
+    const moreBtn = document.getElementById("lrcredMoreBtn");
+    const query = more ? lrcredSearchQuery : input.value.trim();
+
+    if (!more) {
+        lrcredSearchQuery = query;
+        lrcredSearchNext = null;
+        document.getElementById("lrcredResults").textContent = "";
+        moreBtn.style.display = "none";
+    }
+    error.textContent = "";
+    btn.disabled = true;
+    status.textContent = more
+        ? "Loading more..."
+        : (query ? "Searching lrc.red..." : "Loading featured tracks...");
+    try {
+        const params = new URLSearchParams({ q: query });
+        if (more && lrcredSearchNext) params.set("after", lrcredSearchNext);
+        const response = await fetch(`/api/lrcred/search?${params}`);
+        const data = await response.json().catch(() => ({}));
+        if (!response.ok) throw new Error(data.error || `Server error: ${response.status}`);
+
+        renderLrcRedHits(data.hits || [], more);
+        lrcredSearchNext = data.next || null;
+        moreBtn.style.display = lrcredSearchNext ? "" : "none";
+        const count = document.querySelectorAll("#lrcredResults .lrcred-hit").length;
+        status.textContent = count ? `${count} result${count === 1 ? "" : "s"} loaded.` : "No results.";
+    } catch (e) {
+        status.textContent = "";
+        error.textContent = `Error: ${e.message}`;
+    } finally {
+        btn.disabled = false;
+    }
+}
+
+async function fetchLrcRed(raw = null) {
+    const inputEl = document.getElementById("lrcredId");
+    const value = (raw || inputEl.value).trim();
+    if (raw) inputEl.value = raw;
+    const status = document.getElementById("lrcredStatus");
+    const error = document.getElementById("lrcredError");
+    const badge = document.getElementById("lrcredBadge");
+    const btn = document.getElementById("lrcredFetchBtn");
+    const resultCard = document.getElementById("resultCard");
+
+    if (!value) {
+        error.textContent = "Paste an ISRC or lrc.red track URL, or pick a search result.";
+        return;
+    }
+    error.textContent = "";
+    if (badge) badge.textContent = "";
+    btn.disabled = true;
+    status.textContent = "Fetching from lrc.red...";
+    try {
+        const response = await fetch(`/api/lrcred?${new URLSearchParams({ id: value })}`);
+        const data = await response.json().catch(() => ({}));
+        if (!response.ok) throw new Error(data.error || `Server error: ${response.status}`);
+
+        const credit = data.title
+            ? `Lyrics from lrc.red: ${data.title}${data.artist ? ` — ${data.artist}` : ""}`
+            : "Lyrics from lrc.red";
+        showExternalResult({
+            lrc: data.lrc,
+            syncJson: data.syncJson,
+            syncFilename: "lrcred_sync.json",
+            badge,
+            badgeText: data.timing === "word" ? "Word-timed: LRC + char sync" : "Line-timed: LRC only",
+            credit,
+            creditUrl: data.page,
+        });
         status.textContent = "Done! Scroll down to download or publish.";
         resultCard.scrollIntoView({ behavior: "smooth", block: "start" });
     } catch (e) {
@@ -611,10 +852,9 @@ async function publishToLrclib() {
             if (extra) document.getElementById("lrclibIssues").textContent = extra;
             throw new Error((data.message || data.error || `Server error: ${response.status}`) + (extra ? ` (${extra})` : ""));
         }
-        publishStatus.textContent = data.status === "published" && data.id
-            ? `Published! ID: ${data.id}`
-            : "Submitted — not yet visible on LRCLIB, retry search in a bit.";
-        if (!TIME_TAG_RE.test(lrc)) publishStatus.textContent += " (as plain lyrics: no timestamps found)";
+        if (data.status === "published" && data.id) showPublishedId(publishStatus, data.id);
+        else publishStatus.textContent = "Submitted — not yet visible on LRCLIB, retry search in a bit.";
+        if (!TIME_TAG_RE.test(lrc)) publishStatus.append(" (as plain lyrics: no timestamps found)");
         if (!data.id && retryBtn) retryBtn.style.display = "block";
     } catch (e) {
         publishStatus.textContent = `Publish failed: ${e.message}`;
@@ -649,9 +889,8 @@ async function retryLookup() {
         if (!response.ok) {
             throw new Error(data.error || `Server error: ${response.status}`);
         }
-        publishStatus.textContent = data.id
-            ? `Published! ID: ${data.id}`
-            : "Submitted — not yet visible on LRCLIB, retry search in a bit.";
+        if (data.id) showPublishedId(publishStatus, data.id);
+        else publishStatus.textContent = "Submitted — not yet visible on LRCLIB, retry search in a bit.";
         if (data.id && retryBtn) retryBtn.style.display = "none";
     } catch (e) {
         publishStatus.textContent = `Still not on LRCLIB: ${e.message} — wait a bit and retry.`;

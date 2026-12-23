@@ -48,7 +48,11 @@ def main():
     )
     add(
         "--characterlevel", action="store_true",
-        help="Also write words.json and output_sync.json next to --output"
+        help="Also write words.json next to --output"
+    )
+    add(
+        "--line-level", action="store_true",
+        help="Only produce the line-level LRC (skip words.json and output_sync.json)"
     )
     add(
         "--model", "-m", default="medium",
@@ -72,12 +76,14 @@ def main():
     add("--initial-prompt", action="store_true",
                         help="Bias Whisper with the lyrics as decoder prompt (off by default; hurts small models)")
     add("--beam-size", type=int, default=None,
-                        help="Whisper beam size (default: 5 for whisper, off for "
-                             "stable-ts; higher is slower and measured no better "
-                             "on Japanese)")
+                        help="Whisper beam size (default 5; higher is slower "
+                             "and measured no better on Japanese)")
     add("--best-of", type=int, default=None,
                         help="Candidates to sample when temperature is above 0 "
-                             "(default: 5 for whisper, off for stable-ts)")
+                             "(default 5)")
+    add("--fast", action="store_true",
+                        help="Speed preset: beam size 1 and best_of 1 "
+                             "(faster, less accurate than the defaults)")
     add(
         "--similarity", default="bigram",
         choices=["bigram", "sets", "both"],
@@ -156,8 +162,8 @@ def main():
             offset=args.offset,
             progress_callback=_progress,
             temperature=args.temperature,
-            beam_size=args.beam_size,
-            best_of=args.best_of,
+            beam_size=1 if args.fast else args.beam_size,
+            best_of=1 if args.fast else args.best_of,
             separate_vocals=args.separate_vocals,
             initial_prompt=_build_initial_prompt(lyrics_text) if args.initial_prompt else None,
             similarity_mode=args.similarity,
@@ -176,18 +182,17 @@ def main():
         else:
             print(result.lrc_text, end="")
 
-        out_dir = Path(args.output).parent if args.output else Path(".")
-        words_out_path = args.output_words
-        if not words_out_path and args.characterlevel:
-            words_out_path = out_dir / "words.json"
-        if words_out_path:
-            _save_text(words_out_path, words_to_json(result.words), "Words JSON")
+        if not args.line_level:
+            out_dir = Path(args.output).parent if args.output else Path(".")
+            words_out_path = args.output_words
+            if not words_out_path and args.characterlevel:
+                words_out_path = out_dir / "words.json"
+            if words_out_path:
+                _save_text(words_out_path, words_to_json(result.words), "Words JSON")
 
-        sync_out_path = args.output_sync
-        if not sync_out_path and args.characterlevel:
-            sync_out_path = out_dir / "output_sync.json"
-        if sync_out_path and result.sync_text:
-            _save_text(sync_out_path, result.sync_text, "Character sync JSON")
+            sync_out_path = args.output_sync or out_dir / "output_sync.json"
+            if result.sync_text:
+                _save_text(sync_out_path, result.sync_text, "Character sync JSON")
 
         # Publish to LRCLIB
         if args.publish:

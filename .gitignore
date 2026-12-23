@@ -30,5 +30,8 @@ run_server_*.bat
 
 # Build artifacts
 *.egg-info/
+build/
+dist/
+*.spec
 # Runtime logs
 temp_server.log
