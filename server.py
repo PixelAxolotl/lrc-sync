@@ -272,7 +272,7 @@ def _run_job(
     audio_path: str = None,
     url: str = None,
     lyrics: str = "",
-    model: str = "medium",
+    model: str = "large-v3-turbo",
     language: str = None,
     offset: float = 0.0,
     cleanup_paths: list = None,
@@ -385,7 +385,7 @@ def create_job(
     audio: UploadFile = File(None),
     url: str = Form(None),
     lyrics: str = Form(...),
-    model: str = Form("medium"),
+    model: str = Form("large-v3-turbo"),
     language: str = Form(None),
     offset: float = Form(0.0),
     temperature: float = Form(0.0),
@@ -524,7 +524,7 @@ async def get_job_words(job_id: str):
 def align_endpoint(
     audio: UploadFile = File(...),
     lyrics: str = Form(...),
-    model: str = Form("medium"),
+    model: str = Form("large-v3-turbo"),
     language: str = Form(None),
     offset: float = Form(0.0),
     separate_vocals: bool = Form(False),
@@ -555,7 +555,7 @@ def align_endpoint(
 def youtube_endpoint(
     url: str = Form(...),
     lyrics: str = Form(...),
-    model: str = Form("medium"),
+    model: str = Form("large-v3-turbo"),
     language: str = Form(None),
     offset: float = Form(0.0),
     separate_vocals: bool = Form(False),
@@ -835,7 +835,7 @@ if static_dir.exists():
     app.mount("/", StaticFiles(directory=static_dir, html=True), name="static")
 
 
-def start_model_warmup(model: str = "medium") -> None:
+def start_model_warmup(model: str = "large-v3-turbo") -> None:
     """Preload the default model in the background (best-effort, never fatal).
 
     Only warms weights that are already on disk, so startup cannot trigger a
