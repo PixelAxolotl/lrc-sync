@@ -2,6 +2,10 @@ let lrcResult = "";
 let lastJobId = "";
 let lastSyncFilename = "";
 let paxSyncJson = "";
+// What the app itself put in the upload form, so a new song can replace it
+// while anything the user typed is kept.
+let autoFilledLrc = null;
+let autoFilledDuration = null;
 let lastLrclibSearchResults = [];
 
 let displayedPercent = 0;
@@ -74,7 +78,16 @@ function showTab(name) {
     if (name === 'lrclib') {
         // Hand a freshly generated LRC over, but never clobber typed or loaded text.
         const box = document.getElementById('lrclibLrc');
-        if (box && !box.value.trim() && lrcResult) box.value = lrcResult;
+        const untouched = box && (!box.value.trim() || box.value === autoFilledLrc);
+        if (untouched && lrcResult && box.value !== lrcResult) {
+            const replaced = box.value.trim() !== '';
+            box.value = lrcResult;
+            autoFilledLrc = box.value;
+            updateLrcIssues();
+            document.getElementById('lrclibRetryBtn').style.display = 'none';
+            document.getElementById('lrclibStatus').textContent = replaced
+                ? 'Loaded the new lyrics. Check that the song name, artist and duration match.' : '';
+        }
         syncLrclibFields('search');
     }
     if (name === 'check') syncLrclibFields('lrclib');
@@ -141,13 +154,16 @@ function decodeLyrics(buffer) {
     return new TextDecoder().decode(buffer);
 }
 
+// [mm:ss] with an optional one- to three-digit fraction; mirrors lrclib.py.
+const TIME_TAG_RE = /\[(\d{1,3}):(\d{2})(?:[.:](\d{1,3}))?\]/;
+
 function validateLrc(text) {
     const duplicates = [], out_of_order = [];
     let prev = null, maxSoFar = null;
     text.split("\n").forEach((line, idx) => {
-        const m = line.match(/\[(\d{2}):(\d{2})\.(\d{2})\]/);
+        const m = line.match(TIME_TAG_RE);
         if (!m) return;
-        const t = (+m[1]) * 60 + (+m[2]) + (+m[3]) / 100;
+        const t = (+m[1]) * 60 + (+m[2]) + Number(`0.${m[3] || 0}`);
         if (prev !== null && t === prev) duplicates.push(idx + 1);
         else if (maxSoFar !== null && t < maxSoFar) out_of_order.push(idx + 1);
         prev = t;
@@ -421,8 +437,9 @@ function autofillDuration(duration) {
     const field = document.getElementById("lrclibDuration");
     if (!field) return;
     const current = parseFloat(field.value);
-    if (current && current > 0) return;
+    if (current && current > 0 && field.value !== autoFilledDuration) return;
     field.value = Math.round(duration);
+    autoFilledDuration = field.value;
     const hint = document.getElementById("lrclibDurationHint");
     if (hint) hint.textContent = `auto-filled from audio length (${duration.toFixed(1)}s)`;
     syncLrclibFields("lrclib");
@@ -587,6 +604,7 @@ async function publishToLrclib() {
         publishStatus.textContent = data.status === "published" && data.id
             ? `Published! ID: ${data.id}`
             : "Submitted — not yet visible on LRCLIB, retry search in a bit.";
+        if (!TIME_TAG_RE.test(lrc)) publishStatus.textContent += " (as plain lyrics: no timestamps found)";
         if (!data.id && retryBtn) retryBtn.style.display = "block";
     } catch (e) {
         publishStatus.textContent = `Publish failed: ${e.message}`;

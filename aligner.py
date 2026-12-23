@@ -1013,8 +1013,10 @@ def align(
     """
     result = AlignmentResult()
 
-    # Parse lyrics
-    lyrics_lines = [l for l in lyrics_text.split("\n") if l.strip()]
+    # Parse lyrics. Pasted LRC keeps its old tags, which would end up next to
+    # the new ones ("[00:03.00][00:12.00]text"), so drop them.
+    from lrclib import strip_timestamps
+    lyrics_lines = strip_timestamps(lyrics_text).splitlines()
     if not lyrics_lines:
         result.warnings.append("No lyrics provided")
         return result

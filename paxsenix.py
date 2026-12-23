@@ -32,6 +32,10 @@ def extract_apple_id(raw: str) -> str:
     text = (raw or "").strip()
     if text.isdigit():
         return text
+    # Album links name the track in ?i=; the number in the path is the album.
+    query = urllib.parse.parse_qs(urllib.parse.urlsplit(text).query)
+    if query.get("i", [""])[0].isdigit():
+        return query["i"][0]
     match = re.search(r"/(\d+)(?:[/?#]|$)", text)
     if match:
         return match.group(1)
@@ -102,10 +106,9 @@ def _needs_space(prev: str, nxt: str) -> bool:
 
 
 def _join_spans(texts: list[str]) -> str:
-    """Join word-span texts, restoring spaces Apple TTML spans omit.
+    """Join word-span texts for tracks that carry no spacing at all.
 
-    Spans usually carry their own whitespace ("Hello "), but many tracks
-    emit bare words ("Mirror" "on"). Insert a space at a bare boundary
+    Such tracks emit bare words ("Mirror" "on"). Insert a space at a boundary
     unless it touches whitespace already, CJK (which takes no spaces),
     or punctuation that binds tight ("I'm", "yeah,").
     """
@@ -115,6 +118,33 @@ def _join_spans(texts: list[str]) -> str:
             parts.append(" ")
         parts.append(text)
     return "".join(parts)
+
+
+def _collect_spans(node, start: float) -> list[dict]:
+    """Timed words under ``node``, in document order.
+
+    Whitespace between two spans is a word break; spans that touch are
+    syllables of one word. Background vocals sit in a wrapper span
+    (``ttm:role="x-bg"``) that holds timed spans of its own.
+    """
+    words: list[dict] = []
+    for span in node.findall(f"{{{_TTML_NS}}}span"):
+        begin = _float(span.get("begin"), start)
+        if span.find(f"{{{_TTML_NS}}}span") is not None:
+            nested = _collect_spans(span, begin)
+            if nested and words and not words[-1]["text"][-1:].isspace():
+                words[-1]["text"] += " "
+            words.extend(nested)
+        elif span.text:
+            words.append({
+                "start": begin,
+                "end": _float(span.get("end"), begin),
+                "text": span.text,
+            })
+        if words and span.tail and span.tail[0].isspace() \
+                and not words[-1]["text"][-1:].isspace():
+            words[-1]["text"] += " "
+    return words
 
 
 def parse_ttml(xml_text: str) -> dict:
@@ -140,18 +170,24 @@ def parse_ttml(xml_text: str) -> dict:
         end = _float(p.get("end"))
         words = None
         if word_timed:
-            words = []
-            for span in p.findall(f"{{{_TTML_NS}}}span"):
-                words.append({
-                    "start": _float(span.get("begin"), start),
-                    "end": _float(span.get("end"), start),
-                    "text": span.text or "",
-                })
-            text = _join_spans([w["text"] for w in words])
+            words = _collect_spans(p, start)
+            if not words:  # a line without word timings in a word-timed track
+                words = [{"start": start, "end": end,
+                          "text": "".join(p.itertext())}]
+            words[0]["text"] = words[0]["text"].lstrip()
+            words[-1]["text"] = words[-1]["text"].rstrip()
+            text = "".join(w["text"] for w in words)
         else:
             text = "".join(p.itertext()).strip()
         if text:
             lines.append({"start": start, "end": end, "text": text, "words": words})
+
+    # Some tracks carry no spacing at all; only then guess the word breaks.
+    if word_timed and not any(
+            w["text"][-1:].isspace() or w["text"][:1].isspace()
+            for line in lines for w in line["words"]):
+        for line in lines:
+            line["text"] = _join_spans([w["text"] for w in line["words"]])
 
     return {"timing": "word" if word_timed else "line", "lines": lines}
 
