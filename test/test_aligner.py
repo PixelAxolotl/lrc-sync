@@ -1,4 +1,6 @@
 import json
+import sys
+import types
 
 from aligner import (
     LineTimestamp,
@@ -116,6 +118,11 @@ def test_already_downloaded_ignores_other_models_cache_dir(tmp_path, monkeypatch
 
 def test_already_downloaded_true_for_matching_hf_cache(tmp_path, monkeypatch):
     import aligner
+    # The model table comes from faster-whisper, which CI does not install.
+    utils = types.ModuleType("faster_whisper.utils")
+    utils._MODELS = {"large-v3": "Systran/faster-whisper-large-v3"}
+    monkeypatch.setitem(sys.modules, "faster_whisper", types.ModuleType("faster_whisper"))
+    monkeypatch.setitem(sys.modules, "faster_whisper.utils", utils)
     monkeypatch.setattr(aligner, "_LOCAL_MODELS_DIR", tmp_path)
     snap = tmp_path / "models--Systran--faster-whisper-large-v3" / "snapshots" / "abc"
     snap.mkdir(parents=True)
