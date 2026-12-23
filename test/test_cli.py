@@ -34,6 +34,12 @@ def run(monkeypatch, tmp_path):
 def test_stdout_is_only_the_lrc(run, capsys, tmp_path):
     run()
     assert capsys.readouterr().out == LRC
+    assert [p.name for p in tmp_path.glob("*.json")] == ["output_sync.json"]
+
+
+def test_line_level_writes_no_json(run, capsys, tmp_path):
+    run("--line-level")
+    assert capsys.readouterr().out == LRC
     assert not list(tmp_path.glob("*.json"))
 
 

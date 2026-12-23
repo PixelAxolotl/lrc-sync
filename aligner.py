@@ -2,6 +2,8 @@
 Core alignment pipeline: audio + lyrics → synced LRC file.
 """
 
+import hashlib
+import json
 import os
 import re
 import shutil
@@ -9,6 +11,7 @@ import subprocess
 import sys
 import tempfile
 import threading
+import time
 from collections import Counter
 
 os.environ.setdefault("HF_ENDPOINT", "https://huggingface.co")
@@ -35,6 +38,19 @@ from pathlib import Path
 from typing import Optional
 
 from logger import log
+
+
+def _hidden_process_kwargs() -> dict:
+    """Prevent console windows when GUI mode launches command-line tools."""
+    if os.name != "nt":
+        return {}
+    startupinfo = subprocess.STARTUPINFO()
+    startupinfo.dwFlags |= subprocess.STARTF_USESHOWWINDOW
+    startupinfo.wShowWindow = subprocess.SW_HIDE
+    return {
+        "creationflags": subprocess.CREATE_NO_WINDOW,
+        "startupinfo": startupinfo,
+    }
 
 
 @dataclass
@@ -64,6 +80,9 @@ class AlignmentResult:
     sync_text: str = ""
     detected_language: Optional[str] = None
     duration: Optional[float] = None
+    # Per-stage wall-clock seconds, filled by align() / the backend.
+    # e.g. {"convert": 1.3, "model_load": 6.1, "transcribe": 14.2, ...}
+    timings: dict = field(default_factory=dict)
 
 
 MODEL_SIZES = ("tiny", "base", "small", "medium", "large-v3", "large-v3-turbo",
@@ -140,7 +159,14 @@ def convert_to_wav(audio_path: str, output_path: Optional[str] = None) -> str:
         "-ar", "16000", "-ac", "1", "-c:a", "pcm_s16le",
         output_path
     ]
-    result = subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8", errors="replace")
+    result = subprocess.run(
+        cmd,
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+        **_hidden_process_kwargs(),
+    )
     if result.returncode != 0:
         if own_file:
             os.remove(output_path)
@@ -148,7 +174,54 @@ def convert_to_wav(audio_path: str, output_path: Optional[str] = None) -> str:
     return output_path
 
 
-_LOCAL_MODELS_DIR = Path(__file__).parent / "whisper_models"
+def _dir_has_models(root: Path) -> bool:
+    """True when an HF-cache root holds at least one real model snapshot."""
+    for snap in root.glob("models--*/snapshots/*"):
+        blob = snap / "model.bin"
+        try:
+            if blob.is_file() and blob.stat().st_size > 1_000_000:
+                return True
+        except OSError:
+            continue
+    return False
+
+
+def _pick_models_dir() -> Path:
+    """Where faster-whisper weights live.
+
+    ``LRC_SYNC_MODELS_DIR`` wins. Otherwise prefer ``%LOCALAPPDATA%\\lrc-sync\\
+    whisper_models`` (outside OneDrive/sync folders); fall back to a legacy
+    in-repo ``whisper_models/`` that already holds downloaded models so
+    existing installs do not re-download several GB.
+    """
+    override = os.environ.get("LRC_SYNC_MODELS_DIR")
+    if override:
+        return Path(override)
+    local = (
+        Path(os.environ.get("LOCALAPPDATA", Path.home() / "AppData" / "Local"))
+        / "lrc-sync" / "whisper_models"
+    )
+    legacy = Path(__file__).parent / "whisper_models"
+    if local.exists() and _dir_has_models(local):
+        return local
+    if legacy.exists() and _dir_has_models(legacy):
+        return legacy
+    return local
+
+
+_LOCAL_MODELS_DIR = _pick_models_dir()
+
+
+# Approximate download sizes for progress reporting (MB). Values are the
+# faster-whisper fp16 weights; the int8 conversion happens locally.
+_MODEL_DOWNLOAD_MB = {
+    "tiny": 75, "tiny.en": 75,
+    "base": 145, "base.en": 145,
+    "small": 484, "small.en": 484,
+    "medium": 1530, "medium.en": 1530,
+    "large-v3": 3090,
+    "large-v3-turbo": 1620,
+}
 
 # English-only Whisper variants. Faster to load and slightly more accurate
 # on English, but they cannot transcribe other languages — Whisper will
@@ -169,7 +242,7 @@ def _model_source(model_size: str) -> str:
     In that case fall back to the model id so faster-whisper fetches it.
     """
     local = _LOCAL_MODELS_DIR / model_size
-    if (local / "model.bin").exists():
+    if _has_weights(local):
         return str(local)
     return model_size
 
@@ -239,47 +312,77 @@ _MODEL_CACHE_SIZE = 2  # the working model plus "tiny" for language detection
 
 def download_model(name: str, method: str = "stable-ts") -> None:
     """Fetch a model's files for one alignment method, without keeping it loaded."""
-    if method == "stable-ts":
-        from backends import stablets_backend
-        stablets_backend.download_model(name)
-        return
-    if _model_source(name) == name:
+    get_backend(method)  # both methods share the same faster-whisper files
+    if not _already_downloaded(name):
         from faster_whisper import download_model as fetch
         fetch(name, cache_dir=str(_LOCAL_MODELS_DIR))
 
 
-def _load_whisper_model(name: str, progress_callback=None):
-    """Load a faster-whisper model; fall back to ModelScope if HF fails.
+def default_cpu_threads() -> int:
+    """Threads for CTranslate2 (faster-whisper).
 
-    Results are memoized per process: loading re-reads the full weight set
-    from disk, which dominates runtime when sweeping several configurations
-    over the same track.
+    CTranslate2's built-in default is 4, which leaves most of a modern laptop
+    idle and makes the first ``medium`` load re-serialise the int8 weights for
+    minutes. Use one thread per physical core: half the logical count on SMT
+    CPUs, clamped to [4, 16]. Override with ``LRC_SYNC_CPU_THREADS``.
     """
-    cached = _MODEL_CACHE.get(name)
-    if cached is not None:
-        log("INFO", f"Reusing loaded faster-whisper model '{name}'.")
-        return cached
+    override = os.environ.get("LRC_SYNC_CPU_THREADS")
+    if override:
+        try:
+            return max(1, int(override))
+        except ValueError:
+            pass
+    logical = os.cpu_count() or 4
+    return max(1, min(16, max(4, logical // 2)))
 
-    from faster_whisper import WhisperModel
-    common = dict(device="cpu", compute_type="int8",
-                  download_root=str(_LOCAL_MODELS_DIR))
-    log("INFO", f"Loading faster-whisper model '{name}' (CPU/int8)...")
-    local = _LOCAL_MODELS_DIR / name
-    download_needed = not Path(_model_source(name)).exists() and not _already_downloaded(name)
-    if download_needed:
-        if progress_callback:
-            progress_callback("downloading", 0, f"Downloading '{name}' from Hugging Face...")
-        log("INFO", f"Model '{name}' not found locally — downloading from Hugging Face...")
-    import threading, time
+
+def _has_weights(directory: Path) -> bool:
+    """True when a model directory holds real ``model.bin`` weights.
+
+    A folder that exists without weights is a partial/interrupted download; a
+    0-byte or tiny placeholder must not count as downloaded.
+    """
+    blob = directory / "model.bin"
+    try:
+        return blob.is_file() and blob.stat().st_size > 1_000_000
+    except OSError:
+        return False
+
+
+def _hf_snapshot_dir(name: str) -> Optional[Path]:
+    """The HF-cache snapshot holding this model's weights, if present."""
+    expected = _expected_cache_dir(name)
+    if not expected:
+        return None
+    snapshots = _LOCAL_MODELS_DIR / expected / "snapshots"
+    if not snapshots.is_dir():
+        return None
+    for snap in snapshots.iterdir():
+        if _has_weights(snap):
+            return snap
+    return None
+
+
+def _watch_download(name: str, progress_callback=None):
+    """Report download growth/percentage in the background.
+
+    Returns a threading.Event; call ``set()`` when the load finishes. The
+    percentage uses the known weight size per model, so the UI gets a real
+    progress bar instead of a static "downloading" message.
+    """
     stop = threading.Event()
+    if progress_callback is None:
+        return stop
+
+    expected_mb = _MODEL_DOWNLOAD_MB.get(name) or 0
+    watch = [_LOCAL_MODELS_DIR / name]
+    cache_dir = _expected_cache_dir(name)
+    if cache_dir:
+        watch.append(_LOCAL_MODELS_DIR / cache_dir)
     prev_mb = -1.0
 
     def _report_size():
         nonlocal prev_mb
-        watch = [_LOCAL_MODELS_DIR / name]
-        expected = _expected_cache_dir(name)
-        if expected:
-            watch.append(_LOCAL_MODELS_DIR / expected)
         while not stop.wait(2.0):
             try:
                 mb = 0.0
@@ -296,18 +399,49 @@ def _load_whisper_model(name: str, progress_callback=None):
                                     mb += f.stat().st_size / 1e6
                                 except OSError:
                                     continue
-                if mb > prev_mb + 0.5:  # only print when it actually grows
-                    delta = mb if prev_mb < 0 else mb - prev_mb
-                    log("INFO", f"downloaded {delta:.1f} MB (total in whisper_models: {mb:.1f} MB)...")
-                    if progress_callback:
-                        progress_callback("downloading", 0, f"Downloading '{name}'… {mb:.0f} MB received")
+                if mb > prev_mb + 0.5:  # only report when it actually grows
+                    pct = 0
+                    if expected_mb:
+                        pct = max(0, min(99, int(mb / expected_mb * 100)))
+                    log("INFO", f"downloaded {mb:.1f} MB of '{name}' "
+                                f"({pct}% of ~{expected_mb or '?'} MB)...")
+                    progress_callback(
+                        "downloading", pct,
+                        f"Downloading '{name}'… {mb:.0f} MB"
+                        + (f" ({pct}%)" if expected_mb else ""),
+                    )
                     prev_mb = mb
             except Exception:
                 pass
 
+    threading.Thread(target=_report_size, daemon=True).start()
+    return stop
+
+
+def _load_whisper_model(name: str, progress_callback=None):
+    """Load a faster-whisper model; fall back to ModelScope if HF fails.
+
+    Results are memoized per process: loading re-reads the full weight set
+    from disk, which dominates runtime when sweeping several configurations
+    over the same track.
+    """
+    cached = _MODEL_CACHE.get(name)
+    if cached is not None:
+        log("INFO", f"Reusing loaded faster-whisper model '{name}'.")
+        return cached
+
+    from faster_whisper import WhisperModel
+    common = dict(device="cpu", compute_type="int8",
+                  cpu_threads=default_cpu_threads(),
+                  download_root=str(_LOCAL_MODELS_DIR))
+    log("INFO", f"Loading faster-whisper model '{name}' (CPU/int8)...")
+    download_needed = not Path(_model_source(name)).exists() and not _already_downloaded(name)
+    stop = None
     if download_needed:
-        t = threading.Thread(target=_report_size, daemon=True)
-        t.start()
+        stop = _watch_download(name, progress_callback)
+        if progress_callback:
+            progress_callback("downloading", 0, f"Downloading '{name}' from Hugging Face...")
+        log("INFO", f"Model '{name}' not found locally — downloading from Hugging Face...")
 
     try:
         model = WhisperModel(_model_source(name), **common)
@@ -320,32 +454,32 @@ def _load_whisper_model(name: str, progress_callback=None):
     except Exception as e:
         log("ERROR", f"HF download/load failed for '{name}' ({e}).")
     finally:
-        stop.set()
+        if stop is not None:
+            stop.set()
     raise RuntimeError(
         f"Could not load faster-whisper model '{name}'. Check your internet "
-        "connection, or put the model in whisper_models/. If Hugging Face "
+        f"connection, or put the model in {_LOCAL_MODELS_DIR}. If Hugging Face "
         "asks for a login, set the HF_TOKEN environment variable.")
 
 
 def _already_downloaded(name: str) -> bool:
+    """True only when this model's weights are actually on disk.
+
+    Checks ``model.bin`` size instead of folder existence: an interrupted
+    download leaves an empty model directory, and treating that as complete
+    makes every later run fail to load instead of resuming the download.
+    Substring matching is deliberately avoided, since e.g. the large-v3-turbo
+    cache would otherwise satisfy a request for large-v3.
+    """
     try:
         if not _LOCAL_MODELS_DIR.exists():
             _LOCAL_MODELS_DIR.mkdir(parents=True, exist_ok=True)
             return False
-        # A bare local folder counts only when it actually holds weights.
-        local = _LOCAL_MODELS_DIR / name
-        if (local / "model.bin").exists():
+        if _has_weights(_LOCAL_MODELS_DIR / name):
             return True
-        # Hugging Face cache dir for this exact model (substring matching would
-        # let e.g. the large-v3-turbo cache satisfy a request for large-v3).
-        # An interrupted download leaves the folder without its weights.
-        expected = _expected_cache_dir(name)
-        if expected and any(
-                (_LOCAL_MODELS_DIR / expected).glob("snapshots/*/model.bin")):
-            return True
+        return _hf_snapshot_dir(name) is not None
     except Exception:
         return False
-    return False
 
 
 def _load_wav_mono16k(wav_path: str) -> Optional["np.ndarray"]:
@@ -397,11 +531,14 @@ def detect_language_tiny(wav_path: str) -> tuple[str, float]:
     return language, probability
 
 
-def _extract_vocals(wav_path: str, out_dir: str) -> str:
+def _extract_vocals(wav_path: str, out_dir: str, cache_path: str) -> str:
     """Separate vocals from the mix with Demucs; returns a 16kHz mono WAV.
 
-    Everything is written below out_dir, which the caller deletes.
+    Demucs writes below out_dir, which the caller deletes. The result is kept
+    at cache_path and reused when the same song is run again.
     """
+    if Path(cache_path).exists():
+        return cache_path
     try:
         import demucs  # type: ignore  # noqa: F401
     except ImportError:
@@ -414,14 +551,27 @@ def _extract_vocals(wav_path: str, out_dir: str) -> str:
         "--two-stems", "vocals",
         "-o", out_dir, wav_path,
     ]
-    proc = subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8", errors="replace")
+    proc = subprocess.run(
+        cmd,
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+        **_hidden_process_kwargs(),
+    )
     if proc.returncode != 0:
         raise RuntimeError(f"demucs failed: {proc.stderr[-500:]}")
     matches = list(Path(out_dir).rglob("vocals.wav"))
     if not matches:
         raise RuntimeError("demucs produced no vocals.wav output")
-    # Demucs writes 44.1kHz stereo, which _load_wav_mono16k cannot take.
-    return convert_to_wav(str(matches[0]), str(Path(out_dir) / "vocals_16k.wav"))
+    # Demucs writes 44.1kHz stereo, which _load_wav_mono16k cannot take. Move
+    # the result into place whole, so an interrupted run is never reused.
+    vocals = convert_to_wav(str(matches[0]), str(Path(out_dir) / "vocals_16k.wav"))
+    Path(cache_path).parent.mkdir(parents=True, exist_ok=True)
+    partial = f"{cache_path}.part"
+    shutil.copyfile(vocals, partial)
+    os.replace(partial, cache_path)
+    return cache_path
 
 
 def _build_initial_prompt(lyrics_text: str, max_chars: int = 200) -> Optional[str]:
@@ -460,6 +610,7 @@ def transcribe_with_whisper(
     initial_prompt: Optional[str] = None,
     fallback_temperatures: tuple = (0.2, 0.4),
     drop_looped: bool = True,
+    timings: Optional[dict] = None,
 ) -> tuple:
     """Run faster-whisper with word-level timestamps.
 
@@ -475,7 +626,10 @@ def transcribe_with_whisper(
     if progress_callback:
         progress_callback("loading_model", 0, "Loading Whisper model (downloads on first run)...")
 
+    _t = time.perf_counter()
     model = _load_whisper_model(model_size, progress_callback=progress_callback)
+    if timings is not None:
+        timings["model_load"] = round(time.perf_counter() - _t, 3)
 
     if progress_callback:
         progress_callback("transcribing", 0, "Transcribing...")
@@ -492,6 +646,7 @@ def transcribe_with_whisper(
     else:
         temperature_param = temperature
 
+    _t = time.perf_counter()
     segments, info = model.transcribe(
         _whisper_audio_input(wav_path),
         word_timestamps=True,
@@ -537,6 +692,9 @@ def transcribe_with_whisper(
         if progress_callback and total_duration > 0:
             pct = min(100, int((segment.end / total_duration) * 100))
             progress_callback("transcribing", pct, f"Transcribing... {pct}%")
+
+    if timings is not None:
+        timings["transcribe"] = round(time.perf_counter() - _t, 3)
 
     if progress_callback:
         progress_callback("transcribing", 100, "Transcription complete")
@@ -1098,6 +1256,96 @@ def format_lrc(
     return "\n".join(lrc_lines) + "\n"
 
 
+def _cache_root() -> Path:
+    override = os.environ.get("LRC_SYNC_CACHE_DIR")
+    return Path(override) if override else Path(__file__).parent / "cache_audio"
+
+
+def _audio_digest(audio_path: str) -> Optional[str]:
+    """SHA-256 of the audio bytes, used as the cache identity."""
+    try:
+        with open(audio_path, "rb") as fh:
+            digest = hashlib.sha256()  # hashlib.file_digest needs Python 3.11
+            while chunk := fh.read(1024 * 1024):
+                digest.update(chunk)
+            return digest.hexdigest()
+    except OSError:
+        return None
+
+
+def _transcript_cache_key(
+    audio_path: str,
+    method: str,
+    model_size: str,
+    language: Optional[str],
+    temperature: float,
+    beam_size: Optional[int],
+    best_of: Optional[int],
+    initial_prompt: Optional[str],
+    drop_looped: bool,
+    separate_vocals: bool,
+    audio_digest: Optional[str] = None,
+) -> Optional[str]:
+    """Stable key for a transcription: audio bytes + every decode setting.
+
+    Offset, similarity mode and accept threshold are deliberately absent: they
+    only affect matching, which runs on the cached words. The method is part of
+    the key because word boundaries differ between backends.
+    """
+    digest = audio_digest or _audio_digest(audio_path)
+    if digest is None:
+        return None
+    payload = "\x1f".join([
+        "v1", digest, (method or "").strip().lower(), model_size,
+        language or "", f"{float(temperature):.4f}", str(beam_size),
+        str(best_of), initial_prompt or "", str(bool(drop_looped)),
+        str(bool(separate_vocals)),
+    ])
+    return hashlib.sha256(payload.encode("utf-8")).hexdigest()
+
+
+def _load_transcript_cache(key: Optional[str]) -> Optional[list[WordTimestamp]]:
+    if not key or os.environ.get("LRC_SYNC_NO_CACHE"):
+        return None
+    path = _cache_root() / "transcripts" / f"{key}.json"
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+        words = [
+            WordTimestamp(
+                word=str(item["word"]),
+                start=float(item["start"]),
+                end=float(item["end"]),
+                confidence=(None if item.get("confidence") is None
+                            else float(item["confidence"])),
+            )
+            for item in data["words"]
+        ]
+        return words or None
+    except (OSError, ValueError, KeyError, TypeError):
+        return None
+
+
+def _save_transcript_cache(key: Optional[str], words: list[WordTimestamp]) -> None:
+    if not key or os.environ.get("LRC_SYNC_NO_CACHE") or not words:
+        return
+    path = _cache_root() / "transcripts" / f"{key}.json"
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        payload = {
+            "version": 1,
+            "words": [
+                {"word": w.word, "start": w.start, "end": w.end,
+                 "confidence": w.confidence}
+                for w in words
+            ],
+        }
+        tmp = path.with_suffix(".json.tmp")
+        tmp.write_text(json.dumps(payload, ensure_ascii=False), encoding="utf-8")
+        os.replace(tmp, path)
+    except OSError:
+        pass
+
+
 def align(
     audio_path: str,
     lyrics_text: str,
@@ -1137,6 +1385,8 @@ def align(
         AlignmentResult with lines, LRC text, and warnings
     """
     result = AlignmentResult()
+    timings: dict = {}
+    started = time.perf_counter()
 
     # Parse lyrics. Pasted LRC keeps its old tags, which would end up next to
     # the new ones ("[00:03.00][00:12.00]text"), so drop them.
@@ -1166,24 +1416,28 @@ def align(
     # Convert audio to WAV
     if progress_callback:
         progress_callback("converting", 0, "Converting audio...")
+    _t = time.perf_counter()
     wav_path = convert_to_wav(audio_path)
+    timings["convert"] = round(time.perf_counter() - _t, 3)
     try:
-        _align_wav(result, wav_path, lyrics_text, lyrics_lines, model_size,
-                   language, offset, progress_callback, temperature, beam_size,
-                   best_of, separate_vocals, initial_prompt, fallback_temperatures,
-                   drop_looped, similarity_mode, accept_threshold,
-                   interpolate_fallback, method)
+        _align_wav(result, audio_path, wav_path, lyrics_text, lyrics_lines,
+                   model_size, language, offset, progress_callback, temperature,
+                   beam_size, best_of, separate_vocals, initial_prompt,
+                   fallback_temperatures, drop_looped, similarity_mode,
+                   accept_threshold, interpolate_fallback, method, timings)
     finally:
         if os.path.exists(wav_path):
             os.remove(wav_path)
+        timings["total"] = round(time.perf_counter() - started, 3)
+        result.timings = timings
     return result
 
 
-def _align_wav(result, wav_path, lyrics_text, lyrics_lines, model_size,
-               language, offset, progress_callback, temperature, beam_size,
-               best_of, separate_vocals, initial_prompt, fallback_temperatures,
-               drop_looped, similarity_mode, accept_threshold,
-               interpolate_fallback, method) -> None:
+def _align_wav(result, audio_path, wav_path, lyrics_text, lyrics_lines,
+               model_size, language, offset, progress_callback, temperature,
+               beam_size, best_of, separate_vocals, initial_prompt,
+               fallback_temperatures, drop_looped, similarity_mode,
+               accept_threshold, interpolate_fallback, method, timings) -> None:
     """Transcribe the converted audio, match the lyrics and fill in `result`."""
     # Read length from the WAV we just made — it is the same clock the LRC
     # timestamps use, so the UI's LRCLIB duration matches the sync output.
@@ -1197,6 +1451,7 @@ def _align_wav(result, wav_path, lyrics_text, lyrics_lines, model_size,
     vocals_dir = None
     try:
         # Transcribe with Whisper
+        _t = time.perf_counter()
         if language is None:
             script_lang = detect_language_from_text(lyrics_text)
             if script_lang:
@@ -1217,33 +1472,66 @@ def _align_wav(result, wav_path, lyrics_text, lyrics_lines, model_size,
                     language = None  # fall back to whisper's own detection
                 else:
                     result.detected_language = language
+        timings["detect_language"] = round(time.perf_counter() - _t, 3)
 
-        if separate_vocals:
-            try:
-                if progress_callback:
-                    progress_callback("separating_vocals", 0, "Separating vocals (demucs)...")
-                vocals_dir = tempfile.mkdtemp(prefix="lrc_vocals_")
-                vocals_path = _extract_vocals(wav_path, vocals_dir)
-                if progress_callback:
-                    progress_callback("separating_vocals", 100, "Vocals separated")
-            except Exception as e:
-                result.warnings.append(f"Vocal separation failed, using full mix: {e}")
-                vocals_path = wav_path
-        else:
-            vocals_path = wav_path
-
-        backend = get_backend(method)
-        backend_warnings = []
-        words = backend(
-            vocals_path, lyrics_lines, language, model_size,
-            progress_callback=progress_callback,
-            temperature=temperature, beam_size=beam_size, best_of=best_of,
-            initial_prompt=initial_prompt,
-            fallback_temperatures=fallback_temperatures,
-            drop_looped=drop_looped,
-            warnings=backend_warnings,
+        # Key on the source audio, not the temp WAV: the WAV is deleted at the
+        # end of the run, and hashing the original bytes means the cache also
+        # survives an ffmpeg upgrade that changes the WAV padding.
+        audio_digest = _audio_digest(audio_path)
+        cache_key = _transcript_cache_key(
+            audio_path, method, model_size, language, temperature,
+            beam_size, best_of, initial_prompt, drop_looped, separate_vocals,
+            audio_digest=audio_digest,
         )
-        result.warnings.extend(backend_warnings)
+
+        _t = time.perf_counter()
+        words = _load_transcript_cache(cache_key)
+        if words is not None:
+            timings["cache"] = round(time.perf_counter() - _t, 3)
+            timings["transcribe"] = 0.0
+            log("INFO", f"Transcription cache hit ({cache_key[:12]}); skipping decode.")
+        else:
+            separation_failed = False
+            if separate_vocals:
+                _t = time.perf_counter()
+                try:
+                    if progress_callback:
+                        progress_callback("separating_vocals", 0, "Separating vocals (demucs)...")
+                    # Key the vocals cache by the audio bytes, not the upload
+                    # temp path: uploads get a fresh temp name per request, so
+                    # keying on it meant the cache never hit and left files in
+                    # the temp directory.
+                    vocals_dir = tempfile.mkdtemp(prefix="lrc_vocals_")
+                    voc_root = _cache_root() / "vocals" if audio_digest else Path(vocals_dir)
+                    voc_cache = voc_root / f"{audio_digest}_vocals.wav"
+                    vocals_path = _extract_vocals(wav_path, vocals_dir, str(voc_cache))
+                    if progress_callback:
+                        progress_callback("separating_vocals", 100, "Vocals separated")
+                except Exception as e:
+                    result.warnings.append(f"Vocal separation failed, using full mix: {e}")
+                    vocals_path = wav_path
+                    separation_failed = True
+                timings["separate_vocals"] = round(time.perf_counter() - _t, 3)
+            else:
+                vocals_path = wav_path
+
+            backend = get_backend(method)
+            backend_warnings = []
+            _t = time.perf_counter()
+            words = backend(
+                vocals_path, lyrics_lines, language, model_size,
+                progress_callback=progress_callback,
+                temperature=temperature, beam_size=beam_size, best_of=best_of,
+                initial_prompt=initial_prompt,
+                fallback_temperatures=fallback_temperatures,
+                drop_looped=drop_looped,
+                warnings=backend_warnings,
+                timings=timings,
+            )
+            timings.setdefault("transcribe", round(time.perf_counter() - _t, 3))
+            result.warnings.extend(backend_warnings)
+            if not separation_failed:  # or a retry would reuse the full mix
+                _save_transcript_cache(cache_key, words)
 
         if not words:
             result.warnings.append("Whisper returned no word timestamps")
@@ -1252,11 +1540,13 @@ def _align_wav(result, wav_path, lyrics_text, lyrics_lines, model_size,
         # Match lyrics to words
         if progress_callback:
             progress_callback("matching", 0, "Matching lyrics...")
+        _t = time.perf_counter()
         line_timestamps, warnings, spans = match_lyrics_to_words(
             lyrics_lines, words, return_spans=True,
             similarity_mode=similarity_mode,
             accept_threshold=accept_threshold,
             interpolate_fallback=interpolate_fallback)
+        timings["match"] = round(time.perf_counter() - _t, 3)
         result.warnings.extend(warnings)
         result.lines = line_timestamps
         result.spans = spans

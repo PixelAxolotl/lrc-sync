@@ -21,5 +21,5 @@ jobs:
         with:
           python-version: ${{ matrix.python }}
       # The tests fake the speech models, so torch and Whisper are not needed.
-      - run: pip install numpy fastapi uvicorn python-multipart yt-dlp pytest httpx
+      - run: pip install numpy fastapi uvicorn python-multipart yt-dlp pywebview pytest httpx
       - run: pytest
