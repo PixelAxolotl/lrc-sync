@@ -581,12 +581,11 @@ def match_lyrics_to_words(
     window_pad: int = 12,
     lookahead_mult: int = 3,
     lookahead_extra: int = 10,
-    backtrack: int = 5,
+    backtrack: int = 1,
     advance_on_fail: bool = False,
     interpolate_fallback: bool = True,
     fallback_gap: float = 1.0,
     anchor_shift: float = 0.0,
-    min_anchor_ratio: float = 0.5,
 ):
     """
     Fuzzy-match lyric lines against Whisper word timestamps.
@@ -608,11 +607,17 @@ def match_lyrics_to_words(
                 (works however Whisper chunked the words) but order sensitive
                 and far more discriminative on CJK.
         "both"  max of the two.
+    backtrack
+        How many words of the previous matched line a line may reuse: Whisper
+        sometimes writes the end of one line and the start of the next as one
+        word. More than that lets a repeated line match the earlier
+        repetition's words and get its timestamp.
     advance_on_fail
         Move the search cursor forward when a line fails to match. Without it
         a single failure leaves the cursor stale, so the search window no
         longer reaches the real words and every later line fails too - the
-        failure cascades to the end of the track.
+        failure cascades to the end of the track. _rematch_gaps() then
+        recovers those lines from the words in between.
     interpolate_fallback
         Place unmatched lines by linear interpolation between their nearest
         matched neighbours instead of "previous line + 1s". The legacy step
@@ -636,6 +641,7 @@ def match_lyrics_to_words(
     # (text, start, span) per kept lyric line; None marks an unmatched line.
     picks: list = []
     kept: list[str] = []
+    prev_match_i = -1  # first word of the last matched line
 
     for line in lyrics:
         line_stripped = line.strip()
@@ -660,16 +666,14 @@ def match_lyrics_to_words(
 
         # Estimate how many whisper words a line spans.
         # CJK text has no spaces, so estimate from character count instead.
-        if _contains_cjk(norm_line):
-            est_words = max(2, len(norm_line.replace(" ", "")) // est_cjk_divisor)
-        else:
-            est_words = len(norm_line.split())
+        est_words = _estimate_words(norm_line, est_cjk_divisor)
 
-        # Search through remaining words
-        search_start = max(0, word_idx - backtrack)  # allow some backtracking
+        # Search through remaining words. Words the previous line used come
+        # last, so they only win with a strictly better score.
+        reuse_start = max(prev_match_i + 1, word_idx - backtrack, 0)
         search_end = min(total_words, word_idx + est_words * lookahead_mult + lookahead_extra)
 
-        for i in range(search_start, search_end):
+        for i in [*range(word_idx, search_end), *range(reuse_start, word_idx)]:
             candidate_words = []
             for j in range(i, min(i + est_words + window_pad, total_words)):
                 candidate_words.append(norm_words[j][1])
@@ -702,6 +706,7 @@ def match_lyrics_to_words(
                 "span": (best_i, best_end_idx) if best_i is not None else None,
             })
             word_idx = best_end_idx + 1
+            prev_match_i = best_i
         else:
             picks.append(None)
             if advance_on_fail:
@@ -712,6 +717,9 @@ def match_lyrics_to_words(
                 else:
                     word_idx = min(total_words, word_idx + est_words)
 
+    _rematch_gaps(picks, kept, norm_words, similarity_mode, accept_threshold,
+                  est_cjk_divisor, window_pad, anchor_shift)
+
     if interpolate_fallback:
         _interpolate_gaps(picks, kept, fallback_gap)
 
@@ -719,7 +727,6 @@ def match_lyrics_to_words(
     prev_start = None
     for text, pick in zip(kept, picks):
         if pick is None:
-            warnings.append(f"Could not match line: '{text}'")
             start = (prev_start + fallback_gap) if prev_start is not None else 0.0
             span = None
         else:
@@ -731,19 +738,114 @@ def match_lyrics_to_words(
         spans.append(span)
         prev_start = result[-1].start
 
-    fallback_count = sum(1 for s in spans if s is None)
-    if result and fallback_count / len(result) > 0.25:
+    guessed = [n for n, s in enumerate(spans, 1) if s is None]
+    if guessed:
+        shown = ", ".join(map(str, guessed[:20])) + (", ..." if len(guessed) > 20 else "")
         warnings.append(
-            f"Over 25% of lyric lines did not match the transcription "
-            f"(fallback +1s timestamps used). Check the language/model settings."
-        )
+            f"{len(guessed)} of {len(result)} lines were not found in the "
+            f"transcription, so their times are estimates: line {shown}")
+        if len(guessed) / len(result) > 0.25:
+            warnings.append("That is more than a quarter of the lyrics. "
+                            "Check the language and model settings.")
     if return_spans:
         return result, warnings, spans
     return result, warnings
 
 
-def _interpolate_gaps(picks: list, kept: list[str], fallback_gap: float,
-                      min_anchor_ratio: float = 0.5) -> None:
+def _estimate_words(norm_line: str, est_cjk_divisor: int) -> int:
+    """How many transcribed words a line spans. CJK has no spaces to count."""
+    if _contains_cjk(norm_line):
+        return max(2, len(norm_line.replace(" ", "")) // est_cjk_divisor)
+    return len(norm_line.split())
+
+
+def _line_candidates(norm_line: str, words: list[str], est_words: int,
+                     window_pad: int, mode: str, accept_threshold: float) -> list:
+    """Best acceptable window per start word: [(start, end, score), ...]."""
+    out = []
+    line_grams = _char_ngrams(norm_line)
+    for i in range(len(words)):
+        best_score, best_j = 0.0, None
+        text, grams = "", set()
+        for j in range(i, min(i + est_words + window_pad, len(words))):
+            if mode == "bigram":
+                # Same score as _bigram_f1, without rebuilding the whole set.
+                old = len(text)
+                text += words[j].replace(" ", "")
+                if len(text) < 2:
+                    grams = {text}
+                else:
+                    if old < 2:
+                        grams = set()
+                    grams |= {text[k:k + 2] for k in range(max(0, old - 1), len(text) - 1)}
+                inter = len(line_grams & grams)
+                score = 2.0 * inter / (len(line_grams) + len(grams))
+            else:
+                score = _similarity(norm_line, " ".join(words[i:j + 1]), mode=mode)
+            if score > best_score:
+                best_score, best_j = score, j
+        if best_j is not None and best_score > accept_threshold:
+            out.append((i, best_j, best_score))
+    return out
+
+
+def _rematch_gaps(picks: list, kept: list[str], norm_words: list, mode: str,
+                  accept_threshold: float, est_cjk_divisor: int,
+                  window_pad: int, anchor_shift: float = 0.0) -> None:
+    """Match runs of missed lines against the unused words around them.
+
+    The main pass only looks a limited distance ahead, so a long intro or a
+    wordy ad-lib puts every later line out of its reach. Here each run of
+    missed lines gets all the words between its matched neighbours, and the
+    in-order assignment with the best total score wins.
+    """
+    n = len(picks)
+    a = 0
+    while a < n:
+        if picks[a] is not None:
+            a += 1
+            continue
+        b = a
+        while b < n and picks[b] is None:
+            b += 1
+        lo = picks[a - 1]["span"][1] + 1 if a else 0
+        hi = picks[b]["span"][0] if b < n else len(norm_words)
+        words = [nw for _, nw in norm_words[lo:hi]]
+        if words:
+            seen: dict = {}
+            total = [0.0] * (len(words) + 1)  # best score using words[:p]
+            choice = []
+            for line in kept[a:b]:
+                norm = _normalize(line)
+                if norm not in seen:
+                    seen[norm] = _line_candidates(
+                        norm, words, _estimate_words(norm, est_cjk_divisor),
+                        window_pad, mode, accept_threshold) if norm else []
+                new, chosen = list(total), [None] * (len(words) + 1)
+                # Scored above the threshold, so several barely acceptable
+                # matches cannot outweigh one clear match.
+                for i, j, score in seen[norm]:
+                    value = total[i] + score - accept_threshold
+                    if value > new[j + 1]:
+                        new[j + 1], chosen[j + 1] = value, (i, j)
+                for p in range(1, len(new)):
+                    if new[p - 1] > new[p]:
+                        new[p], chosen[p] = new[p - 1], chosen[p - 1]
+                choice.append(chosen)
+                total = new
+            p = len(words)
+            for k in range(b - 1, a - 1, -1):
+                hit = choice[k - a][p]
+                if hit is not None:
+                    picks[k] = {
+                        "start": norm_words[lo + hit[0]][0].start + anchor_shift,
+                        "span": (lo + hit[0], lo + hit[1]),
+                    }
+                    p = hit[0]
+        a = b
+
+
+def _interpolate_gaps(picks: list, kept: list[str], fallback_gap: float) -> None:
     """Fill unmatched lines by linear interpolation between matched neighbours."""
     n = len(picks)
     matched_idx = [i for i, p in enumerate(picks) if p is not None]
@@ -757,31 +859,22 @@ def _interpolate_gaps(picks: list, kept: list[str], fallback_gap: float,
     ]
     typical = sorted(gaps)[len(gaps) // 2] if gaps else fallback_gap
 
-    for i in range(n):
-        if picks[i] is not None:
-            continue
-        prev_i = next((j for j in range(i - 1, -1, -1) if picks[j] is not None), None)
-        next_i = next((j for j in range(i + 1, n) if picks[j] is not None), None)
-        if prev_i is None and next_i is None:
-            continue
-        if prev_i is None:
-            t = picks[next_i]["start"] - typical * (next_i - i)
-        elif next_i is None:
-            t = picks[prev_i]["start"] + typical * (i - prev_i)
+    # Guesses always stay between the matched lines around them: pushing one
+    # past the next match would drag that correct line along with it.
+    for a, b in zip([None] + matched_idx, matched_idx + [None]):
+        first = 0 if a is None else a + 1
+        last = n if b is None else b
+        count = last - first
+        if a is None:
+            step = min(typical, picks[b]["start"] / count) if count else 0.0
+        elif b is None:
+            step = typical
         else:
-            span_lines = next_i - prev_i
-            span_time = picks[next_i]["start"] - picks[prev_i]["start"]
-            # If the two anchors are closer together than the typical spacing
-            # for that many lines, at least one anchor is wrong (typically a
-            # mis-matched line, or a run of lines the transcript never
-            # covered). Interpolating across it would compress the whole run
-            # into a couple of seconds, so extrapolate from `prev_i` using
-            # typical spacing instead.
-            if span_time < typical * span_lines * min_anchor_ratio:
-                t = picks[prev_i]["start"] + typical * (i - prev_i)
-            else:
-                t = picks[prev_i]["start"] + span_time * (i - prev_i) / span_lines
-        picks[i] = {"start": max(0.0, t), "span": None}
+            step = (picks[b]["start"] - picks[a]["start"]) / (count + 1)
+        for i in range(first, last):
+            t = (picks[b]["start"] - step * (last - i) if a is None
+                 else picks[a]["start"] + step * (i - a))
+            picks[i] = {"start": max(0.0, t), "span": None}
 
 
 def _char_ngrams(text: str, n: int = 2) -> set:
@@ -947,6 +1040,21 @@ def _char_times_for_line(
         else:
             out.append(times[ti] if ti < len(times) else round(times[-1], 3))
             ti += 1
+    return out
+
+
+def _strictly_increasing(lines: list[LineTimestamp]) -> list[LineTimestamp]:
+    """Move lines that would share a printed timestamp 0.01s apart.
+
+    A negative offset clamps several lines to 0, and LRCLIB uploads are
+    refused when two lines have the same time.
+    """
+    out: list[LineTimestamp] = []
+    prev = -1
+    for lt in lines:
+        cs = int(round(lt.start * 100))
+        out.append(lt if cs > prev else LineTimestamp(line=lt.line, start=(prev + 1) / 100))
+        prev = max(cs, prev + 1)
     return out
 
 
@@ -1165,11 +1273,13 @@ def _align_wav(result, wav_path, lyrics_text, lyrics_lines, model_size,
             )
             for w in words
         ]
-        offset_lines = [LineTimestamp(line=lt.line, start=max(0.0, lt.start + offset)) for lt in line_timestamps]
+        offset_lines = _strictly_increasing([
+            LineTimestamp(line=lt.line, start=max(0.0, lt.start + offset))
+            for lt in line_timestamps])
         result.sync_text = sync_json(offset_lines, lyrics_lines, spans, result.words)
 
         # Format as LRC
-        result.lrc_text = format_lrc(line_timestamps, offset=offset)
+        result.lrc_text = format_lrc(offset_lines)
 
         if progress_callback:
             progress_callback("done", 100, "Done!")

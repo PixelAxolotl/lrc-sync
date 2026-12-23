@@ -10,9 +10,12 @@ the LRCLIB benchmark surfaced as real bugs:
 * bigram similarity must beat the legacy bag-of-characters score on CJK
 * the interpolated fallback must not stack into a 1s-per-line ramp
 """
+import re
 import sys
 import os
 
+
+import pytest
 
 import aligner
 
@@ -96,3 +99,72 @@ def test_pasted_lrc_tags_are_dropped(monkeypatch):
     monkeypatch.setattr(aligner, "convert_to_wav", lambda p: "missing.wav")
     res = aligner.align("x", "[ar:X]\r\n[00:12.00]foo\r\n", language="en")
     assert res.lrc_text == "[00:03.00]foo\n"
+
+
+def starts(lyrics, words, **k):
+    lines, warnings, _ = aligner.match_lyrics_to_words(lyrics, words, return_spans=True, **k)
+    return [round(l.start, 2) for l in lines], warnings
+
+
+def sung(text, at, step=0.5):
+    return [W(w, at + i * step, at + i * step + 0.4) for i, w in enumerate(text.split())]
+
+
+@pytest.mark.parametrize("line", ["la", "hello world", "you and me now", "君が好き だよ",
+                                  "i want to hold your hand tonight"])
+def test_repeated_lines_get_their_own_times(line):
+    words = sung(line, 1) + sung(line, 10) + sung(line, 20)
+    assert starts([line] * 3, words) == ([1, 10, 20], [])
+
+
+SONG = ["bright morning sun", "silver river flows", "golden autumn leaves",
+        "quiet winter snow", "gentle summer rain", "burning desert sand"]
+
+
+@pytest.mark.parametrize("mode", aligner.SIMILARITY_MODES)
+@pytest.mark.parametrize("extra", [0, 60, 200])
+def test_long_intro_does_not_lose_the_song(extra, mode):
+    words = [W("mmm", i * 0.2, i * 0.2 + 0.1) for i in range(extra)]
+    for i, line in enumerate(SONG):
+        words += sung(line, 60 + 8 * i)
+    assert starts(SONG, words, similarity_mode=mode) == ([60, 68, 76, 84, 92, 100], [])
+
+
+def test_guesses_never_move_matched_lines():
+    lyrics = [SONG[0], SONG[1], "aaa", "bbb", "ccc", "ddd", SONG[2], SONG[3], SONG[4]]
+    words = sung(SONG[0], 0) + sung(SONG[1], 10, .1) + sung(SONG[2], 12) \
+        + sung(SONG[3], 20) + sung(SONG[4], 30)
+    got, warnings = starts(lyrics, words)
+    assert got == [0, 10, 10.4, 10.8, 11.2, 11.6, 12, 20, 30]
+    assert warnings[0].startswith("4 of 9 lines") and "line 3, 4, 5, 6" in warnings[0]
+
+
+def test_guesses_before_the_first_match_stay_distinct():
+    got, _ = starts(["aaa", "bbb", "ccc", SONG[0], SONG[1]],
+                    sung(SONG[0], 4) + sung(SONG[1], 30))
+    assert got == [0, 1.33, 2.67, 4, 30]
+
+
+def test_fast_candidate_scores_equal_the_plain_ones():
+    import random
+    rng = random.Random(1)
+    for _ in range(200):
+        words = ["".join(rng.choices("ab君 ", k=rng.randint(1, 4))).strip() or "a"
+                 for _ in range(12)]
+        line = "".join(rng.choices("ab君", k=rng.randint(1, 9)))
+        fast = aligner._line_candidates(line, words, 3, 4, "bigram", 0.1)
+        for i, j, score in fast:
+            assert score == pytest.approx(aligner._bigram_f1(line, " ".join(words[i:j + 1])))
+            assert score == pytest.approx(max(
+                aligner._bigram_f1(line, " ".join(words[i:e + 1]))
+                for e in range(i, min(i + 7, len(words)))))
+
+
+def test_negative_offset_keeps_timestamps_publishable(monkeypatch):
+    import lrclib
+    words = sung(SONG[0], 1) + sung(SONG[1], 3) + sung(SONG[2], 9)
+    monkeypatch.setattr(aligner, "get_backend", lambda m: lambda *a, **k: words)
+    monkeypatch.setattr(aligner, "convert_to_wav", lambda p: "missing.wav")
+    lrc = aligner.align("x", "\n".join(SONG[:3]), language="en", offset=-5).lrc_text
+    assert re.findall(r"\[(.*?)\]", lrc) == ["00:00.00", "00:00.01", "00:04.00"]
+    assert not any(lrclib.validate_lrc(lrc).values())

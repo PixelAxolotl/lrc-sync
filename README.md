@@ -16,8 +16,8 @@ or Whisper).
 ## Requirements
 
 - Python 3.10+
-- ffmpeg (for audio conversion) — place a build in the project folder
-  (e.g. from https://www.gyan.dev/ffmpeg/builds/) or install it on PATH
+- ffmpeg (for audio conversion). On Windows it is downloaded automatically
+  when missing; on Mac and Linux install it with your package manager
 
 ## Installation
 
@@ -38,6 +38,10 @@ python server.py
 
 Opens http://127.0.0.1:8000 in your browser automatically
 (`--no-browser` to skip).
+
+The server only answers requests made to `localhost` or an IP address, and only
+from its own page. To reach it by another name, start it with
+`--allow-host NAME`.
 
 1. Upload an audio file **or** paste a YouTube URL
 2. Enter lyrics, pick a model, click Generate LRC (progress bar included)
@@ -65,7 +69,8 @@ Options:
     highest accuracy if you can wait for it (~4x slower than `medium` on CPU).
 - `--language`: Language code (e.g., `en`, `ja`). Auto-detect if omitted
 - `--offset`: Time offset in seconds (positive = lyrics appear later)
-- `--beam-size`: Whisper beam size. Default: `5`
+- `--beam-size`: Whisper beam size. Default: `5` for `whisper`, off for `stable-ts`
+- `--characterlevel`: also write `words.json` and `output_sync.json`
 - `--similarity`: line matching score, `bigram` (default) | `sets` | `both`
 - `--method`: alignment backend, `stable-ts` (default) | `whisper`
 - `--accept-threshold`: minimum score to accept a line. Default: `0.4`
@@ -90,6 +95,9 @@ batch (64.9% vs 60.9% within 1s) and is clearly better on English.
   offline from the local model cache.
 
 Select with `--method` (CLI) or the **Alignment method** dropdown (web UI).
+
+Models are downloaded from huggingface.co. To use a mirror, set `HF_ENDPOINT`;
+your Hugging Face token is never sent to one.
 
 ### Check an LRCLIB entry
 
@@ -134,6 +142,9 @@ ja/en batch (726 lines). With stable-ts medium the selected config scored
 | `accept_threshold` | **0.4 → 73.1%** | 0.1 → 64.9% | 8.3 |
 | `window_pad` (internal) | 12 → 73.1% | 5/8 → 68.6% | 4.5 |
 | `interpolate_fallback` | on → 73.1% | off → 72.7% | 0.4 |
+
+These numbers predate the December 2026 matcher fixes (repeated lines, long
+intros, estimated lines) and have not been re-measured since.
 
 Character-bigram F1 still dominates everything else combined. On the mixed
 corpus a higher threshold helps: low-confidence English matches are worse than
@@ -184,6 +195,13 @@ average down. Full per-track breakdown: [docs/benchmark-v2.md](docs/benchmark-v2
 4. Fuzzy matcher aligns lyric lines to word timestamps (CJK-aware)
 5. Post-processing: offset adjustment + merging + monotonic timestamps
 6. Output as standard LRC format
+
+## Tests
+
+```bash
+pip install pytest httpx
+pytest
+```
 
 ## Supported Audio Formats
 

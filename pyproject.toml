@@ -17,8 +17,13 @@ dependencies = [
     "yt-dlp>=2024.1.1",
 ]
 
+[project.optional-dependencies]
+test = ["pytest", "httpx"]
+
 [tool.setuptools]
 py-modules = ["aligner", "cli", "server", "downloader", "logger", "lrclib", "paxsenix", "ffmpeg_setup", "eventloop"]
 
-[tool.setuptools.packages.find]
-include = ["backends*"]
+packages = ["backends", "static"]
+
+[tool.setuptools.package-data]
+static = ["*.html", "*.js"]
