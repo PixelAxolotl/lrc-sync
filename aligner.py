@@ -737,10 +737,6 @@ def match_lyrics_to_words(
     conf_floor: float = 0.15,
     est_cjk_divisor: int = 2,
     window_pad: int = 12,
-    lookahead_mult: int = 3,
-    lookahead_extra: int = 10,
-    backtrack: int = 1,
-    advance_on_fail: bool = False,
     interpolate_fallback: bool = True,
     fallback_gap: float = 1.0,
     anchor_shift: float = 0.0,
@@ -749,6 +745,11 @@ def match_lyrics_to_words(
     Fuzzy-match lyric lines against Whisper word timestamps.
     Returns line-level timestamps and any warnings. With return_spans=True,
     also returns a per-line span (start_idx, end_idx) into `words` or None.
+
+    The whole song is matched at once: of all ways to place the lines in
+    order, the one with the best total score wins. Placing them one by one
+    let a single wrong match (a later line that resembles a misheard opening)
+    take away the words of every line before it.
 
     Defaults are the tuned values. They were selected on a 15-track ja/en
     tuning batch (73.1% of lines within 1s) and scored 64.9% on a held-out
@@ -765,17 +766,6 @@ def match_lyrics_to_words(
                 (works however Whisper chunked the words) but order sensitive
                 and far more discriminative on CJK.
         "both"  max of the two.
-    backtrack
-        How many words of the previous matched line a line may reuse: Whisper
-        sometimes writes the end of one line and the start of the next as one
-        word. More than that lets a repeated line match the earlier
-        repetition's words and get its timestamp.
-    advance_on_fail
-        Move the search cursor forward when a line fails to match. Without it
-        a single failure leaves the cursor stale, so the search window no
-        longer reaches the real words and every later line fails too - the
-        failure cascades to the end of the track. _rematch_gaps() then
-        recovers those lines from the words in between.
     interpolate_fallback
         Place unmatched lines by linear interpolation between their nearest
         matched neighbours instead of "previous line + 1s". The legacy step
@@ -793,90 +783,11 @@ def match_lyrics_to_words(
         if nw and (w.confidence is None or w.confidence >= conf_floor)
     ]
 
-    word_idx = 0
-    total_words = len(norm_words)
-
-    # (text, start, span) per kept lyric line; None marks an unmatched line.
-    picks: list = []
-    kept: list[str] = []
-    prev_match_i = -1  # first word of the last matched line
-
-    for line in lyrics:
-        line_stripped = line.strip()
-        if not line_stripped:
-            continue
-        norm_line = _normalize(line_stripped)
-        if not norm_line:
-            # A line that normalizes to nothing - a bare "♪", or pure
-            # punctuation - still needs an entry in the output, otherwise the
-            # result has fewer lines than the input and every later line is
-            # shifted relative to its source. Give it an interpolated
-            # timestamp like any other unmatched line.
-            kept.append(line_stripped)
-            picks.append(None)
-            continue
-        kept.append(line_stripped)
-
-        best_start = None
-        best_score = 0.0
-        best_end_idx = word_idx
-        best_i = None
-
-        # Estimate how many whisper words a line spans.
-        # CJK text has no spaces, so estimate from character count instead.
-        est_words = _estimate_words(norm_line, est_cjk_divisor)
-
-        # Search through remaining words. Words the previous line used come
-        # last, so they only win with a strictly better score.
-        reuse_start = max(prev_match_i + 1, word_idx - backtrack, 0)
-        search_end = min(total_words, word_idx + est_words * lookahead_mult + lookahead_extra)
-
-        for i in [*range(word_idx, search_end), *range(reuse_start, word_idx)]:
-            candidate_words = []
-            for j in range(i, min(i + est_words + window_pad, total_words)):
-                candidate_words.append(norm_words[j][1])
-                candidate_text = " ".join(candidate_words)
-                score = _similarity(norm_line, candidate_text, mode=similarity_mode)
-                if score > best_score:
-                    best_score = score
-                    best_start = norm_words[i][0].start
-                    best_end_idx = j
-                    best_i = i
-
-        matched = False
-        if best_start is not None and best_score > accept_threshold:
-            # Enforce monotonic timestamps: never go back in time.
-            # A match earlier than the previous accepted line is spurious
-            # (e.g. a repeated chorus fragment) - fall back instead.
-            prev_start = next(
-                (p["start"] for p in reversed(picks) if p is not None), None)
-            if prev_start is None or best_start >= prev_start:
-                matched = True
-                # anchor_shift nudges the line start later. Whisper's first
-                # word in a span tends to begin slightly before the sung
-                # syllable, so a small positive shift can tighten alignment.
-                best_start = max(prev_start if prev_start is not None else 0.0,
-                                 best_start + anchor_shift)
-
-        if matched:
-            picks.append({
-                "start": best_start,
-                "span": (best_i, best_end_idx) if best_i is not None else None,
-            })
-            word_idx = best_end_idx + 1
-            prev_match_i = best_i
-        else:
-            picks.append(None)
-            if advance_on_fail:
-                # Keep the cursor moving so later lines can still reach their
-                # own words instead of all cascading into the fallback.
-                if best_i is not None:
-                    word_idx = max(word_idx, best_i + 1)
-                else:
-                    word_idx = min(total_words, word_idx + est_words)
-
-    _rematch_gaps(picks, kept, norm_words, similarity_mode, accept_threshold,
-                  est_cjk_divisor, window_pad, anchor_shift)
+    # Lines that normalize to nothing - a bare "♪", or pure punctuation - keep
+    # an entry, or every later line would shift relative to its source.
+    kept = [line.strip() for line in lyrics if line.strip()]
+    picks = _match_in_order(kept, norm_words, similarity_mode, accept_threshold,
+                            est_cjk_divisor, window_pad, anchor_shift)
 
     if interpolate_fallback:
         _interpolate_gaps(picks, kept, fallback_gap)
@@ -947,60 +858,53 @@ def _line_candidates(norm_line: str, words: list[str], est_words: int,
     return out
 
 
-def _rematch_gaps(picks: list, kept: list[str], norm_words: list, mode: str,
-                  accept_threshold: float, est_cjk_divisor: int,
-                  window_pad: int, anchor_shift: float = 0.0) -> None:
-    """Match runs of missed lines against the unused words around them.
+def _match_in_order(kept: list[str], norm_words: list, mode: str,
+                    accept_threshold: float, est_cjk_divisor: int,
+                    window_pad: int, anchor_shift: float = 0.0) -> list:
+    """Place the lines in order so that their total score is the highest.
 
-    The main pass only looks a limited distance ahead, so a long intro or a
-    wordy ad-lib puts every later line out of its reach. Here each run of
-    missed lines gets all the words between its matched neighbours, and the
-    in-order assignment with the best total score wins.
+    Returns {"start", "span"} per line, or None for a line without a match.
     """
-    n = len(picks)
-    a = 0
-    while a < n:
-        if picks[a] is not None:
-            a += 1
-            continue
-        b = a
-        while b < n and picks[b] is None:
-            b += 1
-        lo = picks[a - 1]["span"][1] + 1 if a else 0
-        hi = picks[b]["span"][0] if b < n else len(norm_words)
-        words = [nw for _, nw in norm_words[lo:hi]]
-        if words:
-            seen: dict = {}
-            total = [0.0] * (len(words) + 1)  # best score using words[:p]
-            choice = []
-            for line in kept[a:b]:
-                norm = _normalize(line)
-                if norm not in seen:
-                    seen[norm] = _line_candidates(
-                        norm, words, _estimate_words(norm, est_cjk_divisor),
-                        window_pad, mode, accept_threshold) if norm else []
-                new, chosen = list(total), [None] * (len(words) + 1)
-                # Scored above the threshold, so several barely acceptable
-                # matches cannot outweigh one clear match.
-                for i, j, score in seen[norm]:
-                    value = total[i] + score - accept_threshold
-                    if value > new[j + 1]:
-                        new[j + 1], chosen[j + 1] = value, (i, j)
-                for p in range(1, len(new)):
-                    if new[p - 1] > new[p]:
-                        new[p], chosen[p] = new[p - 1], chosen[p - 1]
-                choice.append(chosen)
-                total = new
-            p = len(words)
-            for k in range(b - 1, a - 1, -1):
-                hit = choice[k - a][p]
-                if hit is not None:
-                    picks[k] = {
-                        "start": norm_words[lo + hit[0]][0].start + anchor_shift,
-                        "span": (lo + hit[0], lo + hit[1]),
-                    }
-                    p = hit[0]
-        a = b
+    words = [nw for _, nw in norm_words]
+    size = len(words) + 1
+    seen: dict = {}  # repeated lines score the same everywhere
+    total = [0.0] * size  # best score of the lines so far, using words[:p]
+    prev = [None] * size  # the previous line's match behind each total
+    choice = []
+    for line in kept:
+        norm = _normalize(line)
+        if norm not in seen:
+            seen[norm] = _line_candidates(
+                norm, words, _estimate_words(norm, est_cjk_divisor),
+                window_pad, mode, accept_threshold) if norm else []
+        new, chosen = list(total), [None] * size
+        for i, j, score in seen[norm]:
+            # Whisper sometimes writes the end of one line and the start of the
+            # next as one word, so a line may share its first word with the
+            # end of the line before it.
+            used = i
+            last = prev[i + 1]
+            if j > i and last is not None and last[0] < i == last[1]:
+                used = i + 1
+            # Scored above the threshold, so several barely acceptable
+            # matches cannot outweigh one clear match.
+            value = total[used] + score - accept_threshold
+            if value > new[j + 1]:
+                new[j + 1], chosen[j + 1] = value, (i, j, used)
+        for p in range(1, size):  # on a tie, the earlier place wins
+            if new[p - 1] >= new[p]:
+                new[p], chosen[p] = new[p - 1], chosen[p - 1]
+        choice.append(chosen)
+        total, prev = new, chosen
+
+    picks: list = [None] * len(kept)
+    p = size - 1
+    for k in range(len(kept) - 1, -1, -1):
+        hit = choice[k][p]
+        if hit is not None:
+            i, j, p = hit
+            picks[k] = {"start": norm_words[i][0].start + anchor_shift, "span": (i, j)}
+    return picks
 
 
 def _interpolate_gaps(picks: list, kept: list[str], fallback_gap: float) -> None:
