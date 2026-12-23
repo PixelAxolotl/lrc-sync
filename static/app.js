@@ -99,12 +99,6 @@ function resetLanguageDropdown() {
     langSelect.value = "";
 }
 
-const hfTokenBox = document.getElementById("hfToken");
-if (hfTokenBox) {
-    if (localStorage.getItem("hfToken")) hfTokenBox.value = localStorage.getItem("hfToken");
-    hfTokenBox.addEventListener("input", () => localStorage.setItem("hfToken", hfTokenBox.value));
-}
-
 const lyricsBox = document.getElementById("lyrics");
 if (lyricsBox) lyricsBox.addEventListener("input", resetLanguageDropdown);
 
@@ -235,14 +229,6 @@ if (downloadModelsBtn) {
                 await new Promise((r2) => setTimeout(r2, 1000));
                 const s = await fetch("/api/models/download-status");
                 const d = await s.json();
-                if (d.need_token) {
-                    const ov = document.getElementById("tokenOverlay");
-                    const msg = document.getElementById("tokenMsg");
-                    if (msg) msg.textContent = `Model "${d.need_token}" is not downloaded. Enter an HF token to continue, or continue without one.`;
-                    if (ov) ov.style.display = "flex";
-                    await new Promise((r2) => { window._tokenResolved = r2; });
-                    continue;
-                }
                 if (st) {
                     if (d.running) {
                         st.textContent = `Downloading '${d.current || "..."}'... (${(d.downloaded || []).length}/${d.total} done)`;
@@ -260,28 +246,6 @@ if (downloadModelsBtn) {
             downloadModelsBtn.disabled = false;
         }
     });
-}
-
-async function submitHfToken(withToken) {
-    const ov = document.getElementById("tokenOverlay");
-    const input = document.getElementById("tokenInput");
-    const token = withToken && input ? input.value.trim() : "";
-    try {
-        const fd = new FormData();
-        fd.append("token", token);
-        await fetch("/api/token", { method: "POST", body: fd });
-    } catch (e) {}
-    if (ov) ov.style.display = "none";
-    if (!withToken) {
-        const error = document.getElementById("error");
-        if (error) error.textContent = "Continuing without HF token — download may fail for gated models.";
-    }
-    // Resume the job poll that is waiting on the token prompt.
-    if (window._tokenResolved) {
-        const r = window._tokenResolved;
-        window._tokenResolved = null;
-        r();
-    }
 }
 
 async function cancelJob() {
@@ -372,9 +336,6 @@ async function align() {
             throw new Error(errData.error || `Server error: ${response.status}`);
         }
         const { job_id } = await response.json();
-        window._tokenAskedForJob = false;
-        window._tokenJobModel = null;
-        window._tokenResolved = null;
         lastJobId = job_id;
         // Reset per-run state so a previous song's name can't leak into this one.
         lastSyncFilename = "";
@@ -402,21 +363,6 @@ async function align() {
                 const cancelBtn = document.getElementById("cancelBtn");
                 if (cancelBtn) cancelBtn.style.display = "none";
                 return;
-            }
-            if (job.need_token) {
-                if (window._tokenJobModel !== job.need_token) {
-                    window._tokenJobModel = job.need_token;
-                    const ov = document.getElementById("tokenOverlay");
-                    const msg = document.getElementById("tokenMsg");
-                    if (msg) msg.textContent = `Model "${job.need_token}" is not downloaded. Enter an HF token to continue, or continue without one.`;
-                    if (ov) ov.style.display = "flex";
-                    // Wait for the user to resolve the token prompt, then
-                    // resume polling this job instead of leaving the UI stuck.
-                    await new Promise((r) => { window._tokenResolved = r; });
-                }
-                continue;
-            } else {
-                window._tokenJobModel = null;
             }
             if (job.detected_language) {
                 const langSelect = document.getElementById("language");

@@ -81,37 +81,6 @@ CHARACTER_LEVEL = True
 DEBUG = False
 
 
-# Web UI HF-token prompt coordination
-_ui_token = {"evt": None, "token": "", "model": None}
-_job_ctx = threading.local()
-
-
-def _ui_token_provider(model_name):
-    global _ui_token
-    current_job_id = getattr(_job_ctx, "current_job_id", None)
-    if _ui_token["evt"] is not None:
-        _ui_token["evt"].set()
-        _ui_token["evt"] = None
-    evt = threading.Event()
-    _ui_token = {"evt": evt, "token": "", "model": model_name}
-    with jobs_lock:
-        job = jobs.get(current_job_id)
-        if job is not None:
-            job["need_token"] = model_name
-    with _model_dl_lock:
-        _model_dl["need_token"] = model_name
-    _log("INFO", f"Waiting for HF token via web UI (model={model_name})...")
-    evt.wait(timeout=900)
-    with jobs_lock:
-        job = jobs.get(current_job_id)
-        if job is not None:
-            job.pop("need_token", None)
-    with _model_dl_lock:
-        _model_dl.pop("need_token", None)
-    token = _ui_token.get("token", "")
-    _ui_token = {"evt": None, "token": "", "model": None}
-    return token
-
 # Cancel events per running job
 job_cancel: dict = {}
 
@@ -193,8 +162,6 @@ def _run_job(
     method: str = "stable-ts",
 ):
     """Background worker: download (if URL) + align, storing progress."""
-    _job_ctx.current_job_id = job_id
-
     def cb(stage, percent, message):
         if _job_cancelled(job_id):
             raise RuntimeError("Cancelled")
@@ -297,7 +264,6 @@ async def create_job(
     similarity: str = Form("bigram"),
     accept_threshold: float = Form(0.4),
     method: str = Form("stable-ts"),
-    hf_token: str = Form(None),
 ):
     """Start an alignment job. Returns {"job_id": ...} immediately."""
     if (audio is None or not audio.filename) and not url:
@@ -307,10 +273,6 @@ async def create_job(
             content={"error": "Provide an audio file or a YouTube URL."},
         )
 
-    if hf_token and hf_token.strip():
-        import os as _os
-        _os.environ["HF_TOKEN"] = hf_token.strip()
-
     job_id = uuid.uuid4().hex[:12]
     with jobs_lock:
         jobs[job_id] = {
@@ -319,8 +281,6 @@ async def create_job(
             "lrc": None, "error": None, "warnings": [],
         }
         job_cancel[job_id] = threading.Event()
-
-    aligner.TOKEN_PROVIDER = _ui_token_provider
 
     cleanup_paths = []
     audio_path = None
@@ -368,17 +328,6 @@ async def get_job(job_id: str):
         if job is None:
             return _unknown_job_response()
         return dict(job, character_level=CHARACTER_LEVEL)
-
-
-@app.post("/api/token")
-async def submit_token(token: str = Form(...)):
-    global _ui_token
-    if _ui_token.get("evt") is None:
-        from fastapi.responses import JSONResponse
-        return JSONResponse(status_code=400, content={"error": "No pending token request"})
-    _ui_token["token"] = (token or "").strip()
-    _ui_token["evt"].set()
-    return {"status": "ok"}
 
 
 @app.post("/api/jobs/{job_id}/cancel")
@@ -506,7 +455,6 @@ async def download_all_models():
         _model_dl.update({"running": True, "current": None, "downloaded": [], "errors": {}, "done": False})
 
     def _worker():
-        aligner.TOKEN_PROVIDER = _ui_token_provider
         for size in _MODEL_SIZES:
             with _model_dl_lock:
                 _model_dl["current"] = size

@@ -54,8 +54,13 @@ _enable_windows_ansi()
 _LOG_LOCK = threading.Lock()
 
 
-def log(kind, msg, file=sys.stdout, end="\n"):
-    """Print one ``[KIND] msg`` line in the shared color/style."""
+def log(kind, msg, file=None, end="\n"):
+    """Print one ``[KIND] msg`` line in the shared color/style.
+
+    Goes to stderr so that stdout carries only data (`cli.py ... > song.lrc`).
+    """
+    if file is None:
+        file = sys.stderr
     color = _COLORS.get(kind, GREEN)
     text = str(msg)
     prefix = ""

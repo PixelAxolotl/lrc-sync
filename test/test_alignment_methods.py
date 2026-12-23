@@ -1,5 +1,4 @@
 import sys, os, re
-sys.path.insert(0, os.path.abspath(".."))
 import aligner
 from unittest.mock import patch
 

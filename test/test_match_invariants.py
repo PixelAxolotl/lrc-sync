@@ -13,7 +13,6 @@ the LRCLIB benchmark surfaced as real bugs:
 import sys
 import os
 
-sys.path.insert(0, os.path.abspath(".."))
 
 import aligner
 

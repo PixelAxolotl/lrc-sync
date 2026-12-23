@@ -9,9 +9,25 @@ import sys
 import tempfile
 from collections import Counter
 
-# Prefer the HF mirror so downloads work where huggingface.co is flaky
-os.environ.setdefault("HF_ENDPOINT", "https://hf-mirror.com")
+os.environ.setdefault("HF_ENDPOINT", "https://huggingface.co")
 os.environ["HF_HUB_DISABLE_PROGRESS_BARS"] = "0"
+
+
+def _protect_hf_token() -> None:
+    """Stop huggingface_hub sending the user's token to a third-party mirror.
+
+    huggingface_hub attaches HF_TOKEN (or the saved login) to every request,
+    whatever HF_ENDPOINT points at. The models used here are all public, so a
+    mirror never needs the token. Must run before huggingface_hub is imported.
+    """
+    from urllib.parse import urlsplit
+
+    host = urlsplit(os.environ.get("HF_ENDPOINT", "")).hostname or ""
+    if host != "huggingface.co" and not host.endswith(".huggingface.co"):
+        os.environ["HF_HUB_DISABLE_IMPLICIT_TOKEN"] = "1"
+
+
+_protect_hf_token()
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Optional
@@ -226,7 +242,6 @@ def _load_whisper_model(name: str, progress_callback=None):
     local = _LOCAL_MODELS_DIR / name
     download_needed = not Path(_model_source(name)).exists() and not _already_downloaded(name)
     if download_needed:
-        _maybe_prompt_for_hf_token(name)
         if progress_callback:
             progress_callback("downloading", 0, f"Downloading '{name}' from Hugging Face...")
         log("INFO", f"Model '{name}' not found locally — downloading from Hugging Face...")
@@ -279,8 +294,9 @@ def _load_whisper_model(name: str, progress_callback=None):
     finally:
         stop.set()
     raise RuntimeError(
-        f"Could not obtain faster-whisper model '{name}' from HF (mirror). "
-        "Pre-download it into whisper_models/.")
+        f"Could not load faster-whisper model '{name}'. Check your internet "
+        "connection, or put the model in whisper_models/. If Hugging Face "
+        "asks for a login, set the HF_TOKEN environment variable.")
 
 
 def _already_downloaded(name: str) -> bool:
@@ -294,45 +310,14 @@ def _already_downloaded(name: str) -> bool:
             return True
         # Hugging Face cache dir for this exact model (substring matching would
         # let e.g. the large-v3-turbo cache satisfy a request for large-v3).
+        # An interrupted download leaves the folder without its weights.
         expected = _expected_cache_dir(name)
-        if expected and (_LOCAL_MODELS_DIR / expected).exists():
+        if expected and any(
+                (_LOCAL_MODELS_DIR / expected).glob("snapshots/*/model.bin")):
             return True
     except Exception:
         return False
     return False
-
-
-TOKEN_PROVIDER = None  # optional callable(model_name) -> token or ""
-
-
-def _maybe_prompt_for_hf_token(name: str):
-    """Ask for an HF token when a model still needs downloading (CLI only)."""
-    if _already_downloaded(name):
-        return
-    if os.environ.get("HF_TOKEN") or os.environ.get("HUGGINGFACE_HUB_TOKEN"):
-        return
-    log("INFO", f"Model '{name}' is not downloaded yet. Hugging Face may require an access token. Paste an HF token to use, or press Enter / 'n' to continue without one.")
-    try:
-        import sys
-        if TOKEN_PROVIDER is not None:
-            token = TOKEN_PROVIDER(name).strip()
-            if token and token.lower() not in ("n", "no", "skip"):
-                os.environ["HF_TOKEN"] = token
-                log("INFO", "HF_TOKEN set from web UI.")
-            else:
-                log("INFO", "User chose to continue without a token.")
-            return
-        if not sys.stdin.isatty():
-            log("WARN", "No interactive terminal detected; proceeding without a token.")
-            return
-        token = input("HF token (or Enter / n to skip): ").strip()
-    except (EOFError, OSError):
-        return
-    if token and token.lower() not in ("n", "no", "skip"):
-        os.environ["HF_TOKEN"] = token
-        log("INFO", "HF_TOKEN set for this session.")
-    else:
-        log("INFO", "Continuing without a token.")
 
 
 def _load_wav_mono16k(wav_path: str) -> Optional["np.ndarray"]:
@@ -1005,6 +990,7 @@ def align(
     drop_looped: bool = True,
     similarity_mode: str = "bigram",
     accept_threshold: float = 0.4,
+    interpolate_fallback: bool = True,
     method: str = "stable-ts",
 ) -> AlignmentResult:
     """
@@ -1019,6 +1005,8 @@ def align(
         progress_callback: Optional callback(stage, percent, message).
             Stages: converting → loading_model → transcribing → matching → done
         separate_vocals: Strip instrumentals with Demucs before transcribing
+        interpolate_fallback: Place unmatched lines between their matched
+            neighbours; False places them at the previous line + 1s
 
     Returns:
         AlignmentResult with lines, LRC text, and warnings
@@ -1119,7 +1107,8 @@ def align(
         line_timestamps, warnings, spans = match_lyrics_to_words(
             lyrics_lines, words, return_spans=True,
             similarity_mode=similarity_mode,
-            accept_threshold=accept_threshold)
+            accept_threshold=accept_threshold,
+            interpolate_fallback=interpolate_fallback)
         result.warnings.extend(warnings)
         result.lines = line_timestamps
         result.spans = spans
