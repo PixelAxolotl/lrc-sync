@@ -4,9 +4,11 @@ Core alignment pipeline: audio + lyrics → synced LRC file.
 
 import os
 import re
+import shutil
 import subprocess
 import sys
 import tempfile
+import threading
 from collections import Counter
 
 os.environ.setdefault("HF_ENDPOINT", "https://huggingface.co")
@@ -64,6 +66,16 @@ class AlignmentResult:
     duration: Optional[float] = None
 
 
+MODEL_SIZES = ("tiny", "base", "small", "medium", "large-v3", "large-v3-turbo",
+               "tiny.en", "base.en", "small.en", "medium.en")
+METHODS = ("stable-ts", "whisper")
+SIMILARITY_MODES = ("bigram", "sets", "both")
+
+# One alignment at a time: the loaded models are shared between jobs and
+# stable-ts patches its model while it runs, so parallel use is not safe. Two
+# at once would also be slower and need twice the memory on a CPU.
+_ALIGN_LOCK = threading.Lock()
+
 _BACKEND_REGISTRY = None
 
 
@@ -115,11 +127,13 @@ def wav_duration_seconds(wav_path: str) -> Optional[float]:
 
 def convert_to_wav(audio_path: str, output_path: Optional[str] = None) -> str:
     """Convert any audio format to 16kHz mono WAV using ffmpeg."""
-    if output_path is None:
-        output_path = tempfile.mktemp(suffix=".wav")
-
     from ffmpeg_setup import ensure_ffmpeg
     ffmpeg = ensure_ffmpeg()
+
+    own_file = output_path is None
+    if own_file:
+        fd, output_path = tempfile.mkstemp(suffix=".wav")
+        os.close(fd)
 
     cmd = [
         ffmpeg, "-y", "-i", audio_path,
@@ -128,6 +142,8 @@ def convert_to_wav(audio_path: str, output_path: Optional[str] = None) -> str:
     ]
     result = subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8", errors="replace")
     if result.returncode != 0:
+        if own_file:
+            os.remove(output_path)
         raise RuntimeError(f"ffmpeg conversion failed: {result.stderr}")
     return output_path
 
@@ -143,9 +159,6 @@ EN_ONLY_MODELS = frozenset({"tiny.en", "base.en", "small.en", "medium.en"})
 def is_english_only_model(model_size: str) -> bool:
     """True if the model is an English-only (.en) Whisper variant."""
     return model_size in EN_ONLY_MODELS
-
-_tiny_model = None
-
 
 
 def _model_source(model_size: str) -> str:
@@ -221,6 +234,18 @@ def detect_language_from_text(text: str) -> Optional[str]:
 
 
 _MODEL_CACHE: dict = {}  # model name -> WhisperModel (reloading costs seconds/GB)
+_MODEL_CACHE_SIZE = 2  # the working model plus "tiny" for language detection
+
+
+def download_model(name: str, method: str = "stable-ts") -> None:
+    """Fetch a model's files for one alignment method, without keeping it loaded."""
+    if method == "stable-ts":
+        from backends import stablets_backend
+        stablets_backend.download_model(name)
+        return
+    if _model_source(name) == name:
+        from faster_whisper import download_model as fetch
+        fetch(name, cache_dir=str(_LOCAL_MODELS_DIR))
 
 
 def _load_whisper_model(name: str, progress_callback=None):
@@ -287,6 +312,9 @@ def _load_whisper_model(name: str, progress_callback=None):
     try:
         model = WhisperModel(_model_source(name), **common)
         log("INFO", f"Model '{name}' ready.")
+        while len(_MODEL_CACHE) >= _MODEL_CACHE_SIZE:
+            _MODEL_CACHE.pop(next((n for n in _MODEL_CACHE if n != "tiny"),
+                                  next(iter(_MODEL_CACHE))))
         _MODEL_CACHE[name] = model
         return model
     except Exception as e:
@@ -363,23 +391,17 @@ def _whisper_audio_input(wav_path: str):
 
 def detect_language_tiny(wav_path: str) -> tuple[str, float]:
     """Detect audio language with a tiny CPU model (fast), for auto mode."""
-    global _tiny_model
-
-    if _tiny_model is None:
-        _tiny_model = _load_whisper_model("tiny")
+    model = _load_whisper_model("tiny")
     audio = _whisper_audio_input(wav_path)
-    language, probability, _ = _tiny_model.detect_language(audio)
+    language, probability, _ = model.detect_language(audio)
     return language, probability
 
 
-def _extract_vocals(wav_path: str, cache_path: Optional[str] = None) -> str:
-    """Separate vocals from the mix with Demucs; returns path to vocals WAV.
+def _extract_vocals(wav_path: str, out_dir: str) -> str:
+    """Separate vocals from the mix with Demucs; returns a 16kHz mono WAV.
 
-    When cache_path is given and exists, reuse it. Otherwise run demucs and
-    copy the vocals stem to cache_path for reuse on subsequent runs.
+    Everything is written below out_dir, which the caller deletes.
     """
-    if cache_path and Path(cache_path).exists():
-        return cache_path
     try:
         import demucs  # type: ignore  # noqa: F401
     except ImportError:
@@ -387,25 +409,19 @@ def _extract_vocals(wav_path: str, cache_path: Optional[str] = None) -> str:
             "Vocal separation requires demucs (pip install demucs). "
             "Install it or disable separate_vocals."
         )
-    out_dir = tempfile.mkdtemp(prefix="lrc_vocals_")
-    import subprocess as _sp
     cmd = [
         sys.executable, "-m", "demucs.separate",
         "--two-stems", "vocals",
         "-o", out_dir, wav_path,
     ]
-    proc = _sp.run(cmd, capture_output=True, text=True, encoding="utf-8", errors="replace")
+    proc = subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8", errors="replace")
     if proc.returncode != 0:
         raise RuntimeError(f"demucs failed: {proc.stderr[-500:]}")
     matches = list(Path(out_dir).rglob("vocals.wav"))
     if not matches:
         raise RuntimeError("demucs produced no vocals.wav output")
-    if cache_path:
-        import shutil
-        Path(cache_path).parent.mkdir(parents=True, exist_ok=True)
-        shutil.copy2(matches[0], cache_path)
-        return cache_path
-    return str(matches[0])
+    # Demucs writes 44.1kHz stereo, which _load_wav_mono16k cannot take.
+    return convert_to_wav(str(matches[0]), str(Path(out_dir) / "vocals_16k.wav"))
 
 
 def _build_initial_prompt(lyrics_text: str, max_chars: int = 200) -> Optional[str]:
@@ -982,8 +998,8 @@ def align(
     offset: float = 0.0,
     progress_callback=None,
     temperature: float = 0.0,
-    beam_size: int = 5,
-    best_of: int = 5,
+    beam_size: Optional[int] = None,
+    best_of: Optional[int] = None,
     separate_vocals: bool = False,
     initial_prompt: Optional[str] = None,
     fallback_temperatures: tuple = (0.2, 0.4),
@@ -1002,6 +1018,7 @@ def align(
         model_size: Whisper model size (tiny, base, small, medium, large-v3)
         language: Language code (e.g., 'en', 'zh') or None for auto-detect
         offset: Time offset in seconds (positive = lyrics appear later)
+        beam_size, best_of: None keeps the backend's own default
         progress_callback: Optional callback(stage, percent, message).
             Stages: converting → loading_model → transcribing → matching → done
         separate_vocals: Strip instrumentals with Demucs before transcribing
@@ -1042,12 +1059,34 @@ def align(
     if progress_callback:
         progress_callback("converting", 0, "Converting audio...")
     wav_path = convert_to_wav(audio_path)
+    try:
+        _align_wav(result, wav_path, lyrics_text, lyrics_lines, model_size,
+                   language, offset, progress_callback, temperature, beam_size,
+                   best_of, separate_vocals, initial_prompt, fallback_temperatures,
+                   drop_looped, similarity_mode, accept_threshold,
+                   interpolate_fallback, method)
+    finally:
+        if os.path.exists(wav_path):
+            os.remove(wav_path)
+    return result
+
+
+def _align_wav(result, wav_path, lyrics_text, lyrics_lines, model_size,
+               language, offset, progress_callback, temperature, beam_size,
+               best_of, separate_vocals, initial_prompt, fallback_temperatures,
+               drop_looped, similarity_mode, accept_threshold,
+               interpolate_fallback, method) -> None:
+    """Transcribe the converted audio, match the lyrics and fill in `result`."""
     # Read length from the WAV we just made — it is the same clock the LRC
     # timestamps use, so the UI's LRCLIB duration matches the sync output.
     result.duration = wav_duration_seconds(wav_path)
     if progress_callback:
         progress_callback("converting", 100, "Audio converted")
 
+    while not _ALIGN_LOCK.acquire(timeout=0.5):
+        if progress_callback:  # also lets a waiting job be cancelled
+            progress_callback("queued", 0, "Waiting for another job to finish...")
+    vocals_dir = None
     try:
         # Transcribe with Whisper
         if language is None:
@@ -1075,9 +1114,8 @@ def align(
             try:
                 if progress_callback:
                     progress_callback("separating_vocals", 0, "Separating vocals (demucs)...")
-                # Cache vocals next to the source audio so reruns are instant
-                voc_cache = Path(audio_path).parent / (Path(audio_path).stem + "_vocals.wav")
-                vocals_path = _extract_vocals(wav_path, cache_path=str(voc_cache))
+                vocals_dir = tempfile.mkdtemp(prefix="lrc_vocals_")
+                vocals_path = _extract_vocals(wav_path, vocals_dir)
                 if progress_callback:
                     progress_callback("separating_vocals", 100, "Vocals separated")
             except Exception as e:
@@ -1101,7 +1139,7 @@ def align(
 
         if not words:
             result.warnings.append("Whisper returned no word timestamps")
-            return result
+            return
 
         # Match lyrics to words
         if progress_callback:
@@ -1137,8 +1175,7 @@ def align(
             progress_callback("done", 100, "Done!")
 
     finally:
-        # Clean up temp WAV
-        if os.path.exists(wav_path):
-            os.remove(wav_path)
+        _ALIGN_LOCK.release()
+        if vocals_dir:
+            shutil.rmtree(vocals_dir, ignore_errors=True)
 
-    return result

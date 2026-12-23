@@ -106,6 +106,18 @@ class AudioDownload:
     title: Optional[str] = None
 
 
+_JOB_DIR_PREFIX = "lrc_dl_"
+
+
+def discard_download(path: str) -> None:
+    """Delete a downloaded file together with the job folder made for it."""
+    folder = Path(path).parent
+    if folder.name.startswith(_JOB_DIR_PREFIX):
+        shutil.rmtree(folder, ignore_errors=True)
+    else:
+        Path(path).unlink(missing_ok=True)
+
+
 def _title_meta_path(cache_path: Path) -> Path:
     """Sidecar file holding the title for a cached download."""
     return cache_path.with_suffix(cache_path.suffix + ".title.json")
@@ -149,14 +161,27 @@ def download_audio_with_info(
     # Cache by URL: if we already downloaded this song, reuse the cached copy
     url_key = hashlib.sha1(url.encode("utf-8")).hexdigest()[:16]
     cache_path = AUDIO_CACHE_DIR / f"{url_key}.mp3"
-    if cache_path.exists():
-        out = Path(output_dir) / f"{url_key}.mp3"
-        shutil.copy2(cache_path, out)
-        return AudioDownload(path=str(out), title=_load_cache_title(cache_path))
 
+    # A folder per call: jobs for the same video must not share (and delete)
+    # one file.
+    job_dir = Path(tempfile.mkdtemp(prefix=_JOB_DIR_PREFIX, dir=output_dir))
+    try:
+        if cache_path.exists():
+            out = job_dir / f"{url_key}.mp3"
+            shutil.copy2(cache_path, out)
+            return AudioDownload(path=str(out), title=_load_cache_title(cache_path))
+        return _download(url, job_dir, cache_path, progress_callback)
+    except BaseException:
+        shutil.rmtree(job_dir, ignore_errors=True)
+        raise
+
+
+def _download(url: str, job_dir: Path, cache_path: Path, progress_callback) -> AudioDownload:
+    """Fetch `url` with yt-dlp into `job_dir` and keep a copy in the cache."""
     import yt_dlp
 
-    outtmpl = str(Path(output_dir) / "%(title)s.%(ext)s")
+    # Named by video id: titles can exceed the file name limit.
+    outtmpl = str(job_dir / "%(id)s.%(ext)s")
 
     def _progress_hook(d):
         if not progress_callback:
@@ -181,6 +206,10 @@ def download_audio_with_info(
     ydl_opts = {
         "format": "bestaudio/best",
         "outtmpl": outtmpl,
+        # A video link copied from a playlist (&list=...) means that one video.
+        "noplaylist": True,
+        # For a link to a whole playlist, do not fetch all of it (see below).
+        "playlist_items": "1",
         "postprocessors": [{
             "key": "FFmpegExtractAudio",
             "preferredcodec": "mp3",
@@ -217,6 +246,8 @@ def download_audio_with_info(
 
     with yt_dlp.YoutubeDL(ydl_opts) as ydl:
         info = ydl.extract_info(url, download=True)
+        if isinstance(info, dict) and info.get("entries") is not None:
+            raise RuntimeError("That link is a playlist. Paste the link of a single video.")
         title = info.get("title") if isinstance(info, dict) else None
         if "requested_downloads" in info and info["requested_downloads"]:
             result = info["requested_downloads"][0]["filepath"]
@@ -225,11 +256,14 @@ def download_audio_with_info(
             base = Path(filename).with_suffix("")
             result = str(base) + ".mp3"
         # Store a persistent copy in the project cache for future requests
+        # (moved into place whole, so an interrupted copy is never reused).
         try:
-            shutil.copy2(result, cache_path)
-        except Exception:
+            _save_cache_title(cache_path, title)
+            partial = cache_path.with_name(f"{job_dir.name}.part")
+            shutil.copy2(result, partial)
+            os.replace(partial, cache_path)
+        except OSError:
             pass
-        _save_cache_title(cache_path, title)
         return AudioDownload(path=result, title=title)
 
 
@@ -243,7 +277,7 @@ def download_audio(url: str, output_dir: Optional[str] = None, progress_callback
         progress_callback: Optional callback(stage, percent, message)
 
     Returns:
-        Path to the downloaded audio file
+        Path to the downloaded audio file; remove it with discard_download()
     """
     return download_audio_with_info(
         url, output_dir=output_dir, progress_callback=progress_callback

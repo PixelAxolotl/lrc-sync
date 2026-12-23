@@ -5,12 +5,15 @@ Usage:
     python server.py [--host 127.0.0.1] [--port 8000]
 """
 import argparse
+import ipaddress
 import logging
+import shutil
 import re
 import sys
 import tempfile
 from pathlib import Path
 from typing import Optional
+from urllib.parse import urlsplit
 
 from fastapi import FastAPI, File, Form, UploadFile
 from fastapi.responses import JSONResponse, PlainTextResponse
@@ -18,7 +21,7 @@ from fastapi.staticfiles import StaticFiles
 
 import aligner
 from aligner import align
-from downloader import download_audio, download_audio_with_info
+from downloader import discard_download, download_audio_with_info
 from lrclib import publish_lrc
 
 import threading
@@ -33,8 +36,7 @@ JobPollFilter = _JobPollFilter
 app = FastAPI(title="lrc-sync", description="Sync lyrics with audio to create LRC files")
 
 # All-model pre-download status (for the "download all models" UI button)
-_MODEL_SIZES = ["tiny", "base", "small", "medium", "large-v3-turbo",
-                "tiny.en", "base.en", "small.en", "medium.en"]
+_MODEL_SIZES = [m for m in aligner.MODEL_SIZES if m != "large-v3"]
 _model_dl_lock = threading.Lock()
 _model_dl = {
     "running": False, "current": None, "downloaded": [], "errors": {},
@@ -63,6 +65,45 @@ class NoCacheMiddleware(BaseHTTPMiddleware):
 
 
 app.add_middleware(NoCacheMiddleware)
+
+# Host names besides localhost and plain IP addresses (see --allow-host).
+ALLOWED_HOSTS: set = {"localhost"}
+
+
+def _host_allowed(host_header: str) -> bool:
+    """Only accept requests addressed to this machine by a name we know.
+
+    Otherwise a website could point its own domain at 127.0.0.1 and read the
+    API as if it were same-origin (DNS rebinding). An IP address cannot be
+    rebound, so LAN access by IP keeps working.
+    """
+    try:
+        name = (urlsplit(f"//{host_header}").hostname or "").lower()
+    except ValueError:
+        return False
+    if name in ALLOWED_HOSTS:
+        return True
+    try:
+        ipaddress.ip_address(name)
+        return True
+    except ValueError:
+        return False
+
+
+class LocalOnlyMiddleware(BaseHTTPMiddleware):
+    """Reject requests that another website makes through the user's browser."""
+
+    async def dispatch(self, request, call_next):
+        host = request.headers.get("host", "")
+        origin = request.headers.get("origin")
+        if not _host_allowed(host) or (
+                origin is not None and urlsplit(origin).netloc.lower() != host.lower()):
+            return JSONResponse(status_code=403, content={
+                "error": "Request blocked: it did not come from the LRC Sync page."})
+        return await call_next(request)
+
+
+app.add_middleware(LocalOnlyMiddleware)
 
 # In-memory job store: job_id -> {stage, percent, message, done, lrc, error}
 jobs: dict = {}
@@ -115,6 +156,35 @@ def _schedule_job_cleanup(job_id: str, delay_seconds: float = 3600):
     timer.start()
 
 
+def _check_options(model, method, similarity="bigram", beam_size=None, best_of=None,
+                   temperature=0.0, accept_threshold=0.4, url=None):
+    """Reject bad settings up front instead of partway through a job."""
+    problem = None
+    if model not in aligner.MODEL_SIZES:
+        problem = f"Unknown model '{model}'."
+    elif method not in aligner.METHODS:
+        problem = f"Unknown alignment method '{method}'."
+    elif similarity not in aligner.SIMILARITY_MODES:
+        problem = f"Unknown matching mode '{similarity}'."
+    elif not all(v is None or 1 <= v <= 20 for v in (beam_size, best_of)):
+        problem = "Beam size and best of must be between 1 and 20."
+    elif not 0 <= temperature <= 1 or not 0 <= accept_threshold <= 1:
+        problem = "Temperature and match threshold must be between 0 and 1."
+    elif url and urlsplit(url).scheme not in ("http", "https"):
+        problem = "Enter a full link starting with https://."
+    if problem:
+        return JSONResponse(status_code=400, content={"error": problem})
+    return None
+
+
+def _save_upload(audio: UploadFile) -> str:
+    """Copy an upload to a temp file without holding it all in memory."""
+    with tempfile.NamedTemporaryFile(
+            delete=False, suffix=Path(audio.filename or "audio.mp3").suffix) as tmp:
+        shutil.copyfileobj(audio.file, tmp)
+        return tmp.name
+
+
 def _update_job(job_id: str, stage: str, percent: int, message: str):
     with jobs_lock:
         if job_id in jobs:
@@ -153,8 +223,8 @@ def _run_job(
     offset: float = 0.0,
     cleanup_paths: list = None,
     temperature: float = 0.0,
-    beam_size: int = 5,
-    best_of: int = 5,
+    beam_size: int = None,
+    best_of: int = None,
     separate_vocals: bool = False,
     similarity_mode: str = "bigram",
     accept_threshold: float = 0.4,
@@ -176,6 +246,7 @@ def _run_job(
         _update_job(job_id, stage, percent, message)
 
     title = None
+    downloaded = None
     try:
         if _job_cancelled(job_id):
             raise RuntimeError("Cancelled")
@@ -185,9 +256,6 @@ def _run_job(
             downloaded = download_audio_with_info(url, progress_callback=cb)
             path = downloaded.path
             title = downloaded.title
-            if cleanup_paths is not None:
-                cleanup_paths.append(path)
-
         result = align(
             audio_path=path,
             lyrics_text=lyrics,
@@ -203,6 +271,8 @@ def _run_job(
             accept_threshold=accept_threshold,
             method=method,
         )
+        if _job_cancelled(job_id):
+            raise RuntimeError("Cancelled")
         with jobs_lock:
             jobs[job_id].update({
                 "done": True,
@@ -217,7 +287,6 @@ def _run_job(
                 "percent": 100,
                 "message": "Done!",
             })
-        with jobs_lock:
             if CHARACTER_LEVEL:
                 job_words[job_id] = [
                     {"word": w.word, "start": round(w.start, 3), "end": round(w.end, 3),
@@ -247,10 +316,12 @@ def _run_job(
     finally:
         for p in (cleanup_paths or []):
             Path(p).unlink(missing_ok=True)
+        if downloaded is not None:
+            discard_download(downloaded.path)
 
 
 @app.post("/api/jobs")
-async def create_job(
+def create_job(
     audio: UploadFile = File(None),
     url: str = Form(None),
     lyrics: str = Form(...),
@@ -258,8 +329,8 @@ async def create_job(
     language: str = Form(None),
     offset: float = Form(0.0),
     temperature: float = Form(0.0),
-    beam_size: int = Form(5),
-    best_of: int = Form(5),
+    beam_size: int = Form(None),
+    best_of: int = Form(None),
     separate_vocals: bool = Form(False),
     similarity: str = Form("bigram"),
     accept_threshold: float = Form(0.4),
@@ -267,11 +338,21 @@ async def create_job(
 ):
     """Start an alignment job. Returns {"job_id": ...} immediately."""
     if (audio is None or not audio.filename) and not url:
-        from fastapi.responses import JSONResponse
         return JSONResponse(
             status_code=400,
             content={"error": "Provide an audio file or a YouTube URL."},
         )
+
+    bad = _check_options(model, method, similarity, beam_size, best_of,
+                         temperature, accept_threshold, url)
+    if bad:
+        return bad
+
+    cleanup_paths = []
+    audio_path = None
+    if audio is not None and audio.filename and not url:
+        audio_path = _save_upload(audio)
+        cleanup_paths.append(audio_path)
 
     job_id = uuid.uuid4().hex[:12]
     with jobs_lock:
@@ -281,18 +362,6 @@ async def create_job(
             "lrc": None, "error": None, "warnings": [],
         }
         job_cancel[job_id] = threading.Event()
-
-    cleanup_paths = []
-    audio_path = None
-    if audio is not None and audio.filename:
-        suffix = Path(audio.filename).suffix
-        with tempfile.NamedTemporaryFile(
-            delete=False, suffix=suffix,
-            dir=tempfile.gettempdir(),
-        ) as tmp:
-            tmp.write(await audio.read())
-            audio_path = tmp.name
-        cleanup_paths.append(audio_path)
 
     thread = threading.Thread(
         target=_run_job,
@@ -347,7 +416,6 @@ async def cancel_job(job_id: str):
 @app.get("/api/jobs/{job_id}/sync")
 async def get_job_sync(job_id: str):
     """Return per-character sync JSON for a finished job."""
-    from fastapi.responses import PlainTextResponse, JSONResponse
     with jobs_lock:
         job = jobs.get(job_id)
         if job is None:
@@ -372,19 +440,16 @@ async def get_job_words(job_id: str):
         if job is None:
             return _unknown_job_response()
         if job.get("error"):
-            from fastapi.responses import JSONResponse
             return JSONResponse(status_code=409, content={"error": f"Job failed: {job['error']}"})
         if not job.get("done"):
-            from fastapi.responses import JSONResponse
             return JSONResponse(status_code=409, content={"error": "Job not done yet"})
         if not CHARACTER_LEVEL:
-            from fastapi.responses import JSONResponse
             return JSONResponse(status_code=404, content={"error": "Character-level output disabled"})
         return {"words": job_words.get(job_id, [])}
 
 
 @app.post("/api/align", response_class=PlainTextResponse)
-async def align_endpoint(
+def align_endpoint(
     audio: UploadFile = File(...),
     lyrics: str = Form(...),
     model: str = Form("medium"),
@@ -394,12 +459,10 @@ async def align_endpoint(
     method: str = Form("stable-ts"),
 ):
     """Upload audio + lyrics, return synced LRC text."""
-    # Save uploaded audio to temp file
-    suffix = Path(audio.filename or "audio.mp3").suffix
-    with tempfile.NamedTemporaryFile(delete=False, suffix=suffix) as tmp:
-        content = await audio.read()
-        tmp.write(content)
-        audio_path = tmp.name
+    bad = _check_options(model, method)
+    if bad:
+        return bad
+    audio_path = _save_upload(audio)
 
     try:
         result = align(
@@ -417,7 +480,7 @@ async def align_endpoint(
 
 
 @app.post("/api/youtube", response_class=PlainTextResponse)
-async def youtube_endpoint(
+def youtube_endpoint(
     url: str = Form(...),
     lyrics: str = Form(...),
     model: str = Form("medium"),
@@ -427,8 +490,10 @@ async def youtube_endpoint(
     method: str = Form("stable-ts"),
 ):
     """Download from YouTube, then align with lyrics. Returns LRC text."""
-    # Download audio to temp file
-    audio_path = download_audio(url, output_dir=tempfile.gettempdir())
+    bad = _check_options(model, method, url=url)
+    if bad:
+        return bad
+    audio_path = download_audio_with_info(url, output_dir=tempfile.gettempdir()).path
 
     try:
         result = align(
@@ -442,15 +507,17 @@ async def youtube_endpoint(
         )
         return result.lrc_text
     finally:
-        Path(audio_path).unlink(missing_ok=True)
+        discard_download(audio_path)
 
 
 @app.post("/api/models/download-all")
-async def download_all_models():
-    """Download (and briefly load) every model size ahead of time."""
+def download_all_models(method: str = Form("stable-ts")):
+    """Download every model size for one alignment method ahead of time."""
+    bad = _check_options("medium", method)
+    if bad:
+        return bad
     with _model_dl_lock:
         if _model_dl["running"]:
-            from fastapi.responses import JSONResponse
             return JSONResponse(status_code=409, content={"error": "Model download already running"})
         _model_dl.update({"running": True, "current": None, "downloaded": [], "errors": {}, "done": False})
 
@@ -459,8 +526,7 @@ async def download_all_models():
             with _model_dl_lock:
                 _model_dl["current"] = size
             try:
-                m = aligner._load_whisper_model(size)
-                del m
+                aligner.download_model(size, method)
                 with _model_dl_lock:
                     _model_dl["downloaded"].append(size)
             except Exception as e:
@@ -486,13 +552,12 @@ async def health():
 
 
 @app.get("/api/paxsenix")
-async def paxsenix_endpoint(id: str):
+def paxsenix_endpoint(id: str):
     """Fetch synced lyrics from Paxsenix (Apple Music TTML).
 
     Line-timed tracks return {"timing": "line", "lrc": ...};
     word-timed tracks additionally return "syncJson" in output_sync.json shape.
     """
-    from fastapi.responses import JSONResponse
     from paxsenix import extract_apple_id, fetch_ttml, parse_ttml, to_lrc, to_sync_json
 
     try:
@@ -515,13 +580,12 @@ async def paxsenix_endpoint(id: str):
 
 
 @app.get("/api/lookup")
-async def lookup_endpoint(artist: str = None, track: str = None, duration: float = None, id: int = None):
+def lookup_endpoint(artist: str = None, track: str = None, duration: float = None, id: int = None):
     """Fetch an LRCLIB record (by id, or by artist+track+duration).
 
     Returns the full record (including ``syncedLyrics``) when found, so a
     selected search result can display its full LRC. Always includes ``id``.
     """
-    from fastapi.responses import JSONResponse
     from lrclib import get_by_id, lookup_record
 
     if DEBUG:
@@ -544,7 +608,7 @@ async def lookup_endpoint(artist: str = None, track: str = None, duration: float
 
 
 @app.post("/api/publish")
-async def publish_endpoint(
+def publish_endpoint(
     track: str = Form(...),
     artist: str = Form(...),
     duration: float = Form(...),
@@ -559,7 +623,6 @@ async def publish_endpoint(
     try:
         problems = validate_lrc(lrc)
         if problems["duplicates"] or problems["out_of_order"]:
-            from fastapi.responses import JSONResponse
             msg = "LRC timestamps must be strictly increasing"
             return JSONResponse(status_code=400, content={
                 "status": "error", "error": msg, "message": msg,
@@ -588,21 +651,18 @@ async def publish_endpoint(
         if DEBUG:
             _log("WARN" if entry_id is None else "INFO", f"/api/publish verification result={result!r} entry_id={entry_id!r}")
         if entry_id is None:
-            from fastapi.responses import JSONResponse
             return JSONResponse(status_code=202, content={
                 "status": "submitted", "id": None,
                 "reason": "not-yet-visible", "response": result,
             })
         return {"status": "published", "id": entry_id, "response": result}
     except (ValueError, RuntimeError) as e:
-        from fastapi.responses import JSONResponse
         return JSONResponse(status_code=400, content={"status": "error", "message": str(e)})
 
 
 @app.get("/api/search")
-async def search_endpoint(artist_name: str, track_name: str):
+def search_endpoint(artist_name: str, track_name: str):
     """Search LRCLIB for matching tracks. Returns the raw result list."""
-    from fastapi.responses import JSONResponse
     from lrclib import search_records
 
     if DEBUG:
@@ -627,6 +687,11 @@ def main():
     parser.add_argument("--host", default="127.0.0.1")
     parser.add_argument("--port", type=int, default=8000)
     parser.add_argument(
+        "--allow-host", action="append", default=[], metavar="NAME",
+        help="Also accept requests addressed to this host name "
+             "(localhost and IP addresses always work)",
+    )
+    parser.add_argument(
         "--no-browser", action="store_true",
         help="Don't auto-open the web UI in a browser",
     )
@@ -644,6 +709,7 @@ def main():
 
     global CHARACTER_LEVEL, DEBUG
     CHARACTER_LEVEL = bool(args.characterlevel)
+    ALLOWED_HOSTS.update(h.lower() for h in [args.host, *args.allow_host])
     DEBUG = bool(args.debug)
 
     if not args.no_browser:

@@ -14,7 +14,7 @@ from pathlib import Path
 
 from aligner import align, _build_initial_prompt, words_to_json
 from logger import log
-from downloader import download_audio
+from downloader import discard_download, download_audio
 
 
 def _save_text(path, text, label):
@@ -71,11 +71,13 @@ def main():
                         help="Separate vocals with Demucs before transcribing (requires demucs)")
     add("--initial-prompt", action="store_true",
                         help="Bias Whisper with the lyrics as decoder prompt (off by default; hurts small models)")
-    add("--beam-size", type=int, default=5,
-                        help="Whisper beam size (default 5; higher is slower "
-                             "and measured no better on Japanese)")
-    add("--best-of", type=int, default=5,
-                        help="Whisper best_of (default 5)")
+    add("--beam-size", type=int, default=None,
+                        help="Whisper beam size (default: 5 for whisper, off for "
+                             "stable-ts; higher is slower and measured no better "
+                             "on Japanese)")
+    add("--best-of", type=int, default=None,
+                        help="Candidates to sample when temperature is above 0 "
+                             "(default: 5 for whisper, off for stable-ts)")
     add(
         "--similarity", default="bigram",
         choices=["bigram", "sets", "both"],
@@ -205,8 +207,8 @@ def main():
             log("INFO", "Published to LRCLIB.", file=sys.stderr)
     finally:
         # Clean up temp file
-        if temp_audio and Path(temp_audio).exists():
-            Path(temp_audio).unlink()
+        if temp_audio:
+            discard_download(temp_audio)
 
 
 if __name__ == "__main__":
