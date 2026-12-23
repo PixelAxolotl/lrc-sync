@@ -100,20 +100,17 @@ function updateEnWarning() {
     warn.style.display = model.endsWith(".en") ? "block" : "none";
 }
 
-function resetLanguageDropdown() {
-    const langSelect = document.getElementById("language");
-    if (!langSelect) return;
-    const autoOpt = Array.from(langSelect.options).find(o => o.dataset.detectedApplied);
-    if (autoOpt) {
-        autoOpt.text = autoOpt.dataset.originalText || "Auto-detect";
-        autoOpt.value = "";
-        delete autoOpt.dataset.detectedApplied;
-    }
-    langSelect.value = "";
+// Shown on the "Auto-detect" option only. The selected value never changes, so
+// a language found for one song is not forced on the next.
+function showDetectedLanguage(code) {
+    const options = Array.from(document.getElementById("language").options);
+    const auto = options.find((o) => o.value === "");
+    const match = options.find((o) => o.value && o.value === code);
+    auto.text = code ? `Auto-detect (${match ? match.text : code} detected)` : "Auto-detect";
 }
 
 const lyricsBox = document.getElementById("lyrics");
-if (lyricsBox) lyricsBox.addEventListener("input", resetLanguageDropdown);
+if (lyricsBox) lyricsBox.addEventListener("input", () => showDetectedLanguage(null));
 
 // Search and Upload panels share the same song fields — keep each pair in sync.
 const lrclibPairs = [["lrclibTrack", "searchTrack"], ["lrclibArtist", "searchArtist"], ["lrclibDuration", "searchDuration"], ["lrclibAlbum", "searchAlbum"]];
@@ -267,18 +264,35 @@ if (downloadModelsBtn) {
     });
 }
 
+let runningJobId = "";
+
 async function cancelJob() {
-    const cancelBtn = document.getElementById("cancelBtn");
-    if (!lastJobId) return;
+    if (!runningJobId) return;
+    document.getElementById("cancelBtn").style.display = "none";
     try {
-        await fetch(`/api/jobs/${lastJobId}/cancel`, { method: "POST" });
+        // The polling loop sees the cancelled state and resets the page.
+        await fetch(`/api/jobs/${runningJobId}/cancel`, { method: "POST" });
     } catch (e) {
-        // best effort
+        document.getElementById("cancelBtn").style.display = "block";
     }
-    if (cancelBtn) cancelBtn.style.display = "none";
-    hideProgress();
-    const alignBtn = document.getElementById("alignBtn");
-    if (alignBtn) alignBtn.disabled = false;
+}
+
+// The server keeps working when one status request fails, so try again for a
+// while before giving up. Only a 404 means the job is really gone.
+async function pollJob(jobId) {
+    for (let attempt = 1; ; attempt++) {
+        let gone = false;
+        try {
+            const response = await fetch(`/api/jobs/${jobId}`);
+            if (response.ok) return await response.json();
+            gone = response.status === 404;
+        } catch (e) {
+            // the connection dropped
+        }
+        if (gone) throw new Error("The server no longer has this job. Was it restarted?");
+        if (attempt >= 8) throw new Error("Lost contact with the server.");
+        await new Promise((r) => setTimeout(r, Math.min(4000, 250 * 2 ** attempt)));
+    }
 }
 
 async function align() {
@@ -315,6 +329,7 @@ async function align() {
     error.textContent = "";
     btn.disabled = true;
     resultCard.style.display = "none";
+    showDetectedLanguage(null);
     showProgress(0, "Starting...");
 
     // Build form data (one endpoint handles both file and YouTube)
@@ -360,6 +375,7 @@ async function align() {
         }
         const { job_id } = await response.json();
         lastJobId = job_id;
+        runningJobId = job_id;
         // Reset per-run state so a previous song's name can't leak into this one.
         lastSyncFilename = "";
         const cancelBtn = document.getElementById("cancelBtn");
@@ -368,9 +384,7 @@ async function align() {
         // Poll until done
         while (true) {
             await new Promise((r) => setTimeout(r, 250));
-            const poll = await fetch(`/api/jobs/${job_id}`);
-            if (!poll.ok) throw new Error(`Job lost: ${poll.status}`);
-            const job = await poll.json();
+            const job = await pollJob(job_id);
 
             if (job.stage === "error" || job.error) {
                 throw new Error(job.error || job.message);
@@ -387,20 +401,7 @@ async function align() {
                 if (cancelBtn) cancelBtn.style.display = "none";
                 return;
             }
-            if (job.detected_language) {
-                const langSelect = document.getElementById("language");
-                if (langSelect) {
-                    const autoOpt = Array.from(langSelect.options).find(o => o.value === "" || o.dataset.detectedApplied);
-                    if (autoOpt && !autoOpt.dataset.detectedApplied) {
-                        const detectedOpt = Array.from(langSelect.options).find(o => o.value === job.detected_language);
-                        if (!autoOpt.dataset.originalText) autoOpt.dataset.originalText = autoOpt.text;
-                        autoOpt.text = (detectedOpt ? detectedOpt.text : job.detected_language) + " (Detected)";
-                        autoOpt.value = job.detected_language;
-                        autoOpt.dataset.detectedApplied = "1";
-                    }
-                    langSelect.value = job.detected_language;
-                }
-            }
+            if (job.detected_language && !language) showDetectedLanguage(job.detected_language);
             showProgress(job.percent || 0, job.message || job.stage);
 
             const wordsBtn = document.getElementById("wordsBtn");
@@ -435,6 +436,8 @@ async function align() {
         hideProgress();
     } finally {
         btn.disabled = false;
+        runningJobId = "";
+        document.getElementById("cancelBtn").style.display = "none";
     }
 }
 
