@@ -223,7 +223,7 @@ song.
 | setup | mean | median | worst song | seconds per song |
 |---|---|---|---|---|
 | `medium`, transcribe (old default) | 80.8% | 82.5% | 56.7% | 139 |
-| `large-v3-turbo`, transcribe | 84.1% | 86.0% | 65.3% | 74 |
+| `large-v3-turbo`, transcribe | 84.1% | 87.5% | 67.3% | 74 |
 | `medium`, align first | 85.8% | 86.2% | 68.9% | 78 |
 | **`large-v3-turbo`, align first** | **87.7%** | **88.3%** | **77.4%** | 92 |
 
