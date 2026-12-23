@@ -65,7 +65,7 @@ def _load_model_locked(model_size: str, progress_callback=None):
     return model
 
 
-def warm_up(model_size: str = "medium") -> bool:
+def warm_up(model_size: str = "large-v3-turbo") -> bool:
     """Load the default model in the background so the first job skips it.
 
     Only warms models that are already on disk: a warm-up must never trigger a
@@ -88,6 +88,42 @@ def warm_up(model_size: str = "medium") -> bool:
         return False
 
 
+# Share of lyric lines align() may squeeze into (almost) no time before its
+# result is thrown away. That is how it shows it lost its place in the song.
+_MAX_ZERO_LENGTH_LINES = 0.06
+
+
+def _force_align(model, audio, lines, lang, progress_callback=None):
+    """Time the known lyrics against the audio with stable-ts' align().
+
+    Returns None when the result cannot be trusted or align() fails, so the
+    caller can transcribe instead.
+    """
+    import aligner
+
+    text = [line.strip() for line in lines if any(c.isalnum() for c in line)]
+    if not text or not lang:
+        return None
+    try:
+        res = model.align(audio, "\n".join(text), language=lang,
+                          original_split=True,
+                          progress_callback=progress_callback)
+        segments = list(res.segments) if res is not None else []
+        if not segments:
+            return None
+        lost = sum(seg.end - seg.start <= 0.05 for seg in segments)
+    except Exception as exc:
+        if str(exc) == "Cancelled":  # the web UI cancels through the callback
+            raise
+        aligner.log("WARN", f"align() failed, transcribing instead: {exc}")
+        return None
+    if lost > len(segments) * _MAX_ZERO_LENGTH_LINES:
+        aligner.log("INFO", f"align() lost its place ({lost}/{len(segments)} lines "
+                            f"have no length), transcribing instead.")
+        return None
+    return res
+
+
 def align_audio(
     audio_path,
     lines,
@@ -104,7 +140,11 @@ def align_audio(
     warnings=None,
     **kwargs,
 ):
-    """Transcribe with stable-ts' refinement on the faster-whisper engine."""
+    """Word timings from stable-ts on the faster-whisper engine.
+
+    The known lyrics are aligned to the audio first, which is faster and
+    usually closer. A song where that goes wrong is transcribed instead.
+    """
     from aligner import WordTimestamp
 
     import aligner
@@ -135,21 +175,24 @@ def align_audio(
         temperature_param = temperature
 
     _t = time.perf_counter()
-    res = model.transcribe(
-        aligner._whisper_audio_input(audio_path),
-        language=lang,
-        word_timestamps=True,
-        progress_callback=_st_cb,
-        temperature=temperature_param,
-        beam_size=beam_size or 5,
-        best_of=best_of or 5,
-        initial_prompt=initial_prompt,
-        compression_ratio_threshold=2.4,
-        log_prob_threshold=-1.0,
-        no_speech_threshold=0.6,
-        vad_filter=False,
-        condition_on_previous_text=False,
-    )
+    audio = aligner._whisper_audio_input(audio_path)
+    res = _force_align(model, audio, lines, lang, _st_cb)
+    if res is None:
+        res = model.transcribe(
+            audio,
+            language=lang,
+            word_timestamps=True,
+            progress_callback=_st_cb,
+            temperature=temperature_param,
+            beam_size=beam_size or 5,
+            best_of=best_of or 5,
+            initial_prompt=initial_prompt,
+            compression_ratio_threshold=2.4,
+            log_prob_threshold=-1.0,
+            no_speech_threshold=0.6,
+            vad_filter=False,
+            condition_on_previous_text=False,
+        )
     if timings is not None:
         timings["transcribe"] = round(time.perf_counter() - _t, 3)
 

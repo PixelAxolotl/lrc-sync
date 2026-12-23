@@ -112,11 +112,10 @@ python cli.py --audio song.mp3 --lyrics lyrics.txt \
 ```
 
 Options:
-- `--model` / `-m`: Whisper model size (`tiny`, `base`, `small`, `medium`, `large-v3`, `large-v3-turbo`, plus English-only `tiny.en`, `base.en`, `small.en`, `medium.en`). Default: `medium`
+- `--model` / `-m`: Whisper model size (`tiny`, `base`, `small`, `medium`, `large-v3`, `large-v3-turbo`, plus English-only `tiny.en`, `base.en`, `small.en`, `medium.en`). Default: `large-v3-turbo`
   - Disclaimer: `.en` models are English-only — they transcribe non-English lyrics/audio poorly. Use a multilingual model for ja/zh/ko/etc.
-  - `medium` is the default as the best accuracy-per-second on a Japanese
-    benchmark scored against LRCLIB. Use `small` for speed, `large-v3` for the
-    highest accuracy if you can wait for it (~4x slower than `medium` on CPU).
+  - `large-v3-turbo` is the default (see [Alignment methods](#alignment-methods)).
+    It is a ~1.6 GB download the first time.
 - `--language`: Language code (e.g., `en`, `ja`). Auto-detect if omitted
 - `--offset`: Time offset in seconds (positive = lyrics appear later)
 - `--beam-size`: Whisper beam size. Default: `5`
@@ -146,9 +145,11 @@ avoids the old compounding "previous line + 1s" ramp. Pass `--similarity sets
 compares `stable-ts` and `whisper` at `medium`; `stable-ts` wins on the held-out
 batch (64.9% vs 60.9% within 1s) and is clearly better on English.
 
-- `stable-ts` (default): stable-ts' silence-boundary refinement running on the
-  faster-whisper (CTranslate2 int8) engine. Same word timings as the plain
-  faster-whisper path, without PyTorch's per-job checkpoint load.
+- `stable-ts` (default): aligns your lyrics to the audio with stable-ts'
+  `align()` on the faster-whisper (CTranslate2 int8) engine. When more than 6%
+  of the lines come out with no length, it has lost its place, and the song is
+  transcribed and matched instead. `--beam-size`, `--best-of`, `--temperature`
+  and the initial prompt only affect that second pass.
 - `whisper`: faster-whisper transcription + the fuzzy matcher above. Works
   offline from the local model cache.
 
@@ -181,7 +182,7 @@ Environment variables:
 | `LRC_SYNC_NO_CACHE` | set to any value to disable the transcription cache |
 | `LRC_SYNC_CPU_THREADS` | CTranslate2 threads (default: physical-core estimate, clamped to 4–16) |
 | `LRC_SYNC_NO_WARMUP` | skip the startup model warm-up |
-| `LRC_SYNC_WARMUP_MODEL` | model to warm up (default `medium`) |
+| `LRC_SYNC_WARMUP_MODEL` | model to warm up (default `large-v3-turbo`) |
 
 ### Character-level vs line-level output
 
@@ -214,14 +215,27 @@ python check_publish.py --artist "Artist" --track "Song" --duration 215
 
 ## Accuracy benchmark
 
-The defaults were retuned in October 2026 on a 30-track corpus mixing Japanese
-and English: 15 tuning tracks (752 lines) and 15 held-out tracks (726 lines,
-all different songs). Audio is the official YouTube video; input lyrics are
-LRCLIB's own `plainLyrics`; ground truth is LRCLIB `syncedLyrics`. One constant
-offset per track is fitted (maximising inliers, not mean delta) and subtracted
-before scoring, so the numbers measure alignment shape rather than the music
-video's intro length. A line counts as correct when it lands within 1s of the
-reference. Dropped, split or merged lines count as errors.
+The default setup (`large-v3-turbo`, align first) was picked in December 2026 on
+10 songs (Japanese, English and one Spanish) against LRCLIB, on 4 CPU cores,
+one run each. A line counts as correct within 1s after one constant offset per
+song.
+
+| setup | mean | median | worst song | seconds per song |
+|---|---|---|---|---|
+| `medium`, transcribe (old default) | 80.8% | 82.5% | 56.7% | 139 |
+| `large-v3-turbo`, transcribe | 84.1% | 87.5% | 67.3% | 74 |
+| `medium`, align first | 85.8% | 86.2% | 68.9% | 78 |
+| **`large-v3-turbo`, align first** | **87.7%** | **88.3%** | **77.4%** | 92 |
+
+The setup was chosen on these songs, so expect somewhat less on others.
+
+### Earlier 30-track benchmark
+
+The matcher defaults below come from October 2026, before `align()` was used.
+It mixes Japanese and English: 15 tuning tracks (752 lines) and 15 held-out
+tracks (726 lines, all different songs). Audio is the official YouTube video;
+input lyrics are LRCLIB's own `plainLyrics`; ground truth is LRCLIB
+`syncedLyrics`.
 
 The selected global matcher config is `similarity_mode=bigram`,
 `interpolate_fallback=True`, `accept_threshold=0.4`, `window_pad=12`.

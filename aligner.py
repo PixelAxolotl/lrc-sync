@@ -1192,11 +1192,13 @@ def _transcript_cache_key(
     drop_looped: bool,
     separate_vocals: bool,
     audio_digest: Optional[str] = None,
+    lyrics: str = "",
 ) -> Optional[str]:
     """Stable key for a transcription: audio bytes + every decode setting.
 
     Offset, similarity mode and accept threshold are deliberately absent: they
-    only affect matching, which runs on the cached words. The method is part of
+    only affect matching, which runs on the cached words. ``lyrics`` is for a
+    backend that reads them while timing the words (stable-ts aligns them). The method is part of
     the key because word boundaries differ between backends.
     """
     digest = audio_digest or _audio_digest(audio_path)
@@ -1206,7 +1208,7 @@ def _transcript_cache_key(
         "v1", digest, (method or "").strip().lower(), model_size,
         language or "", f"{float(temperature):.4f}", str(beam_size),
         str(best_of), initial_prompt or "", str(bool(drop_looped)),
-        str(bool(separate_vocals)),
+        str(bool(separate_vocals)), lyrics,
     ])
     return hashlib.sha256(payload.encode("utf-8")).hexdigest()
 
@@ -1256,7 +1258,7 @@ def _save_transcript_cache(key: Optional[str], words: list[WordTimestamp]) -> No
 def align(
     audio_path: str,
     lyrics_text: str,
-    model_size: str = "medium",
+    model_size: str = "large-v3-turbo",
     language: Optional[str] = None,
     offset: float = 0.0,
     progress_callback=None,
@@ -1389,6 +1391,7 @@ def _align_wav(result, audio_path, wav_path, lyrics_text, lyrics_lines,
             audio_path, method, model_size, language, temperature,
             beam_size, best_of, initial_prompt, drop_looped, separate_vocals,
             audio_digest=audio_digest,
+            lyrics="\n".join(lyrics_lines) if method == "stable-ts" else "",
         )
 
         _t = time.perf_counter()

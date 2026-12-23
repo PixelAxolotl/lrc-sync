@@ -55,10 +55,10 @@ def main():
         help="Only produce the line-level LRC (skip words.json and output_sync.json)"
     )
     add(
-        "--model", "-m", default="medium",
+        "--model", "-m", default="large-v3-turbo",
         choices=["tiny", "base", "small", "medium", "large-v3", "large-v3-turbo",
                  "tiny.en", "base.en", "small.en", "medium.en"],
-        help="Whisper model size (default: medium; .en = English-only, poor on "
+        help="Whisper model size (default: large-v3-turbo; .en = English-only, poor on "
              "other languages). Larger is slower but more accurate, especially "
              "on CJK."
     )
