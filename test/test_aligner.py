@@ -330,3 +330,27 @@ def test_transcribe_skips_looped_segments(monkeypatch):
 
     assert skipped == 1
     assert [w.word for w in words] == ["大嫌い", "嘘じゃない", "ああ", "鎧", "愛したい", "誰"]
+
+
+def test_download_size_counts_linked_files_once(tmp_path):
+    """huggingface_hub links snapshots/ and blobs/ to one file in a shared folder."""
+    import os
+
+    import pytest
+
+    import aligner
+
+    real = tmp_path / "blobs" / "hash"
+    model = tmp_path / "models--x"
+    snapshot = model / "snapshots" / "rev"
+    for d in (real.parent, model / "blobs", snapshot):
+        d.mkdir(parents=True)
+    real.write_bytes(b"x" * 2_000_000)
+    try:
+        os.symlink(real, model / "blobs" / "etag")
+        os.symlink(model / "blobs" / "etag", snapshot / "model.bin")
+    except OSError:
+        pytest.skip("this system does not allow symlinks")
+    (model / "blobs" / "b.incomplete").write_bytes(b"x" * 1_000_000)
+
+    assert aligner._size_mb([tmp_path / "missing", model]) == 3.0
