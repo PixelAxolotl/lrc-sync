@@ -870,8 +870,8 @@ async function publishToLrclib() {
         publishStatus.textContent = "Song name and artist are required.";
         return;
     }
-    if (!duration || duration <= 0) {
-        publishStatus.textContent = "Enter a valid duration in seconds.";
+    if (!duration || duration < 1 || duration > 3600) {
+        publishStatus.textContent = "Enter a duration from 1 to 3600 seconds.";
         return;
     }
     const issues = updateLrcIssues();
@@ -891,11 +891,22 @@ async function publishToLrclib() {
     if (album) formData.append("album", album);
 
     try {
-        const response = await fetch("/api/publish", {
-            method: "POST",
-            body: formData,
-        });
-        const data = await response.json();
+        const send = async () => {
+            const response = await fetch("/api/publish", {
+                method: "POST",
+                body: formData,
+            });
+            return [response, await response.json()];
+        };
+        let [response, data] = await send();
+        if (response.status === 409 && data.status === "exists") {
+            if (!window.confirm(`${data.message}.\n\nReplace it with your lyrics?`)) {
+                publishStatus.textContent = `Not published. ${data.message}.`;
+                return;
+            }
+            formData.append("replace", "true");
+            [response, data] = await send();
+        }
         if (!response.ok) {
             const extra = lrcIssuesText({ duplicates: data.duplicates, out_of_order: data.out_of_order }, lrc);
             if (extra) document.getElementById("lrclibIssues").textContent = extra;
@@ -903,7 +914,8 @@ async function publishToLrclib() {
         }
         if (data.status === "published" && data.id) showPublishedId(publishStatus, data.id);
         else publishStatus.textContent = "Submitted — not yet visible on LRCLIB, retry search in a bit.";
-        if (!TIME_TAG_RE.test(lrc)) publishStatus.append(" (as plain lyrics: no timestamps found)");
+        // Mirrors is_synced in lrclib.py: a tag has to start a line.
+        if (!lrc.split("\n").some((line) => line.trim().search(TIME_TAG_RE) === 0)) publishStatus.append(" (as plain lyrics: no timestamps found)");
         if (!data.id && retryBtn) retryBtn.style.display = "block";
     } catch (e) {
         publishStatus.textContent = `Publish failed: ${e.message}`;

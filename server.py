@@ -779,9 +779,10 @@ def publish_endpoint(
     duration: float = Form(...),
     lrc: str = Form(...),
     album: str = Form(None),
+    replace: bool = Form(False),
 ):
     """Publish synced LRC to LRCLIB. Returns {"status", "id"}."""
-    from lrclib import lookup_record, publish_lrc, validate_lrc
+    from lrclib import ExistingLyrics, lookup_record, publish_lrc, validate_lrc
 
     if DEBUG:
         _log("INFO", f"/api/publish track={track!r} artist={artist!r} duration={duration!r} album={album!r} lrc_len={len(lrc)}")
@@ -800,6 +801,7 @@ def publish_endpoint(
             duration=duration,
             lrc_text=lrc,
             album_name=album,
+            replace=replace,
             progress_callback=lambda nonce, hps=0: (
                 _log("INFO", f"/api/publish challenge {hps:.0f} H/s")
             ),
@@ -821,6 +823,9 @@ def publish_endpoint(
                 "reason": "not-yet-visible", "response": result,
             })
         return {"status": "published", "id": entry_id, "response": result}
+    except ExistingLyrics as e:
+        return JSONResponse(status_code=409, content={
+            "status": "exists", "message": str(e), "id": e.record.get("id")})
     except (ValueError, RuntimeError) as e:
         return JSONResponse(status_code=400, content={"status": "error", "message": str(e)})
 

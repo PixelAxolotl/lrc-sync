@@ -129,6 +129,9 @@ python cli.py --audio song.mp3 --lyrics lyrics.txt \
     --publish --track "Song" --artist "Artist" --duration 215
 ```
 
+Publishing stops if LRCLIB already has other lyrics for the same song, artist
+and album. Add `--replace` to replace them.
+
 Options:
 - `--model` / `-m`: Whisper model size (`tiny`, `base`, `small`, `medium`, `large-v3`, `large-v3-turbo`, plus English-only `tiny.en`, `base.en`, `small.en`, `medium.en`). Default: `large-v3-turbo`
   - Disclaimer: `.en` models are English-only — they transcribe non-English lyrics/audio poorly. Use a multilingual model for ja/zh/ko/etc.

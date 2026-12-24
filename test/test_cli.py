@@ -92,3 +92,15 @@ def test_hf_token_is_never_sent_to_a_mirror(endpoint, blocked):
     out = subprocess.run([sys.executable, "-c", code], env=env, capture_output=True,
                          text=True, check=True, cwd=os.path.dirname(aligner.__file__)).stdout.split()
     assert out == [endpoint or "https://huggingface.co", "1" if blocked else "None"]
+
+
+def test_publish_stops_before_replacing(run, monkeypatch, capsys):
+    def exists(**kwargs):
+        assert kwargs["replace"] is False
+        raise lrclib.ExistingLyrics({"id": 7, "syncedLyrics": "x"})
+
+    monkeypatch.setattr(lrclib, "publish_lrc", exists)
+    with pytest.raises(SystemExit) as stop:
+        run("--publish", "--track", "T", "--artist", "A", "--duration", "10")
+    assert stop.value.code == 1
+    assert "--replace" in capsys.readouterr().err
