@@ -145,6 +145,14 @@ def test_guesses_before_the_first_match_stay_distinct():
     assert got == [0, 1.33, 2.67, 4, 30]
 
 
+def test_long_transcript_keeps_single_characters_and_word_boundaries():
+    words = ["君", "と", "ab", "c" * 17000]
+    assert aligner._line_candidates("君", words, 1, 1, "bigram", 0.4) == [(0, 0, 1.0)]
+    assert aligner._line_candidates("君とab", words, 3, 0, "bigram", 0.7) == [
+        (0, 2, 1.0), (1, 2, 0.8),
+    ]
+
+
 def test_fast_candidate_scores_equal_the_plain_ones():
     import random
     rng = random.Random(1)
@@ -153,6 +161,17 @@ def test_fast_candidate_scores_equal_the_plain_ones():
                  for _ in range(12)]
         line = "".join(rng.choices("ab君", k=rng.randint(1, 9)))
         fast = aligner._line_candidates(line, words, 3, 4, "bigram", 0.1)
+        expected = []
+        target = aligner._char_ngrams(line)
+        for i in range(len(words)):
+            scores = []
+            for end in range(i + 1, min(i + 7, len(words)) + 1):
+                grams = aligner._char_ngrams("".join(words[i:end]))
+                scores.append(2.0 * len(target & grams) / (len(target) + len(grams)))
+            best = max(scores)
+            if best > 0.1:
+                expected.append((i, i + scores.index(best), best))
+        assert fast == expected
         for i, j, score in fast:
             assert score == pytest.approx(aligner._bigram_f1(line, " ".join(words[i:j + 1])))
             assert score == pytest.approx(max(

@@ -831,31 +831,75 @@ def _estimate_words(norm_line: str, est_cjk_divisor: int) -> int:
     return len(norm_line.split())
 
 
+class _WordBigrams:
+    """Reuse each word's pairs, including the pair across a word boundary."""
+
+    def __init__(self, words):
+        self.words = [word.replace(" ", "") for word in words]
+        self.ids = {}
+        # Bound the size of dense masks for unusually long, diverse transcripts.
+        self.dense = sum(map(len, self.words)) <= 16384
+        self.count = int.bit_count if self.dense else len
+        self.first = []
+        self.extend = []
+        previous = ""
+        for word in self.words:
+            pairs = _char_ngrams(word) if len(word) > 1 else set()
+            self.first.append(self.encode(pairs))
+            if previous:
+                pairs.add(previous[-1] + word[0])
+            self.extend.append(self.encode(pairs))
+            previous = word
+
+    def encode(self, pairs):
+        if not self.dense:
+            return frozenset(pairs)
+        mask = 0
+        for pair in pairs:
+            mask |= 1 << self.ids.setdefault(pair, len(self.ids))
+        return mask
+
+    def intersection_mask(self, pairs):
+        if not self.dense:
+            return pairs
+        return sum(1 << self.ids[pair] for pair in pairs if pair in self.ids)
+
+
 def _line_candidates(norm_line: str, words: list[str], est_words: int,
-                     window_pad: int, mode: str, accept_threshold: float) -> list:
+                     window_pad: int, mode: str, accept_threshold: float,
+                     index=None) -> list:
     """Best acceptable window per start word: [(start, end, score), ...]."""
     out = []
-    line_grams = _char_ngrams(norm_line)
+    if mode == "bigram":
+        index = index or _WordBigrams(words)
+        line_grams = _char_ngrams(norm_line)
+        target = index.intersection_mask(line_grams)
+        size = len(line_grams)
+        count = index.count
+        extend = index.extend
     for i in range(len(words)):
         best_score, best_j = 0.0, None
-        text, grams = "", set()
         for j in range(i, min(i + est_words + window_pad, len(words))):
             if mode == "bigram":
-                # Same score as _bigram_f1, without rebuilding the whole set.
-                old = len(text)
-                text += words[j].replace(" ", "")
-                if len(text) < 2:
-                    grams = {text}
+                if j == i:
+                    grams = index.first[i]
+                    if not grams:
+                        if index.words[i] in line_grams:
+                            best_score, best_j = 1.0, i
+                            break
+                        continue
                 else:
-                    if old < 2:
-                        grams = set()
-                    grams |= {text[k:k + 2] for k in range(max(0, old - 1), len(text) - 1)}
-                inter = len(line_grams & grams)
-                score = 2.0 * inter / (len(line_grams) + len(grams))
+                    grams |= extend[j]
+                inter = count(target & grams)
+                if not inter:
+                    continue
+                score = 2.0 * inter / (size + count(grams))
             else:
                 score = _similarity(norm_line, " ".join(words[i:j + 1]), mode=mode)
             if score > best_score:
                 best_score, best_j = score, j
+                if score == 1.0:
+                    break
         if best_j is not None and best_score > accept_threshold:
             out.append((i, best_j, best_score))
     return out
@@ -869,6 +913,7 @@ def _match_in_order(kept: list[str], norm_words: list, mode: str,
     Returns {"start", "span"} per line, or None for a line without a match.
     """
     words = [nw for _, nw in norm_words]
+    index = _WordBigrams(words) if mode == "bigram" else None
     size = len(words) + 1
     seen: dict = {}  # repeated lines score the same everywhere
     total = [0.0] * size  # best score of the lines so far, using words[:p]
@@ -879,7 +924,7 @@ def _match_in_order(kept: list[str], norm_words: list, mode: str,
         if norm not in seen:
             seen[norm] = _line_candidates(
                 norm, words, _estimate_words(norm, est_cjk_divisor),
-                window_pad, mode, accept_threshold) if norm else []
+                window_pad, mode, accept_threshold, index) if norm else []
         new, chosen = list(total), [None] * size
         for i, j, score in seen[norm]:
             # Whisper sometimes writes the end of one line and the start of the

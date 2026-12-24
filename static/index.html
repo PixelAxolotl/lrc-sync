@@ -173,7 +173,10 @@
             height: 20px;
             overflow: hidden;
         }
-        #progressFill { background: var(--accent); height: 100%; width: 0%; transition: none; }
+        #progressFill { background: var(--accent); height: 100%; transform: scaleX(0); transform-origin: left; }
+        @media (prefers-reduced-motion: no-preference) {
+            #progressFill { transition: transform 350ms ease-out; }
+        }
         ::-webkit-scrollbar { width: 12px; height: 12px; }
         ::-webkit-scrollbar-track { background: var(--bg); }
         ::-webkit-scrollbar-thumb { background: var(--field-border); border-radius: 8px; border: 3px solid var(--bg); }

@@ -12,10 +12,7 @@ let lastPublishedLrclibId = "";
 let lrcredSearchNext = null;
 let lrcredSearchQuery = "";
 
-let displayedPercent = 0;
-let targetPercent = 0;
-let rafId = null;
-let lastFrameAt = 0;
+const progressFill = document.getElementById("progressFill");
 
 // Browsers restore checkboxes on reload; keep what depends on them in step.
 document.addEventListener("DOMContentLoaded", () => {
@@ -23,47 +20,21 @@ document.addEventListener("DOMContentLoaded", () => {
     updateCharacterLevelHint();
 });
 
-function animateProgress() {
-    if (rafId !== null) return;
-    lastFrameAt = performance.now();
-    const step = (now) => {
-        const dt = Math.min(200, now - lastFrameAt);
-        lastFrameAt = now;
-        const delta = targetPercent - displayedPercent;
-        if (Math.abs(delta) < 0.2) {
-            displayedPercent = targetPercent;
-            renderProgress(displayedPercent);
-            rafId = null;
-            return;
-        }
-        // Exponential ease-out; time constant ~150ms so every update eases smoothly
-        displayedPercent += delta * (1 - Math.exp(-dt / 150));
-        renderProgress(displayedPercent);
-        rafId = requestAnimationFrame(step);
-    };
-    rafId = requestAnimationFrame(step);
-}
-
-function renderProgress(percent) {
-    const fill = document.getElementById("progressFill");
-    fill.style.width = `${Math.min(100, Math.max(0, percent))}%`;
-}
-
 function showProgress(percent, message) {
     const wrap = document.getElementById("progressWrap");
     const label = document.getElementById("progressLabel");
-    wrap.style.display = "block";
-    targetPercent = Math.min(100, Math.max(0, percent));
-    animateProgress();
+    if (wrap.style.display !== "block") wrap.style.display = "block";
+    const targetPercent = Math.min(100, Math.max(0, percent));
+    const scale = `scaleX(${targetPercent / 100})`;
+    if (progressFill.style.transform !== scale) progressFill.style.transform = scale;
     const pct = Math.round(targetPercent);
-    label.textContent = /\d+%/.test(message) ? message : `${message} (${pct}%)`;
+    const text = /\d+%/.test(message) ? message : `${message} (${pct}%)`;
+    if (label.textContent !== text) label.textContent = text;
 }
 
 function hideProgress() {
     document.getElementById("progressWrap").style.display = "none";
-    if (rafId !== null) { cancelAnimationFrame(rafId); rafId = null; }
-    displayedPercent = 0;
-    targetPercent = 0;
+    progressFill.style.transform = "scaleX(0)";
 }
 
 function showTab(name) {
@@ -196,6 +167,7 @@ function validateLrc(text) {
 }
 
 function lrcIssuesText(v, text) {
+    if (!v.duplicates?.length && !v.out_of_order?.length) return "";
     const lines = text != null ? String(text).split("\n") : null;
     const fmt = (nums) => {
         const arr = nums || [];
@@ -216,7 +188,12 @@ function setPublishEnabled(ok) {
     if (btn) btn.disabled = !ok;
 }
 
+let validationFrame = null;
 function updateLrcIssues() {
+    if (validationFrame !== null) {
+        cancelAnimationFrame(validationFrame);
+        validationFrame = null;
+    }
     const box = document.getElementById("lrclibLrc");
     const v = box ? box.value : "";
     const issues = lrcIssuesText(validateLrc(v), v);
@@ -250,7 +227,9 @@ if (lrclibFileBox) {
 }
 
 const lrclibLrcBox = document.getElementById("lrclibLrc");
-if (lrclibLrcBox) lrclibLrcBox.addEventListener("input", updateLrcIssues);
+if (lrclibLrcBox) lrclibLrcBox.addEventListener("input", () => {
+    if (validationFrame === null) validationFrame = requestAnimationFrame(updateLrcIssues);
+});
 
 const downloadModelsBtn = document.getElementById("downloadModelsBtn");
 if (downloadModelsBtn) {

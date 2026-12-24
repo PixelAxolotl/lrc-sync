@@ -39,7 +39,9 @@ python desktop.py
 ```
 
 This opens the existing interface in one native application window instead of
-an external browser. On Windows, `run_desktop.bat` is a convenient launcher.
+an external browser. On Windows, `run_desktop.bat` shows a startup notice while
+the window opens. Running it again brings the existing window forward. A custom
+host or a nonzero `--port` starts a separate instance.
 
 If the window does not appear, the launcher runs under `pythonw`, which has no
 console to print errors to — a startup failure is written to

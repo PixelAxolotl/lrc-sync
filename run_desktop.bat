@@ -1,4 +1,5 @@
 @echo off
+echo Starting LRC Sync...
 REM Launch lrc-sync as a single native desktop window.
 set HF_ENDPOINT=https://huggingface.co
 cd /d "%~dp0"
@@ -10,5 +11,4 @@ if errorlevel 1 (
     pause
     exit /b 1
 )
-
 start "" pythonw desktop.py %*
