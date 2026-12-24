@@ -219,7 +219,7 @@ python check_publish.py --artist "Artist" --track "Song" --duration 215
 `--accurate` (web UI: **Accurate mode** under Advanced) times every line three
 ways and uses the middle start time: your chosen model, `base` (`small` if you
 chose `base`), and Meta's MMS forced aligner. On the 10 songs below it raised
-the lines within 1s from 86% to 91% of all 456 lines, for about 40 extra
+the lines within 1s from 90% to 92% of all 456 lines, for about 40 extra
 seconds per song on 4 CPU cores. The combination was picked on those songs, so
 expect a bit less on others.
 
