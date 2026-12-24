@@ -72,6 +72,7 @@ function showTab(name) {
         advanced: 'tabAdvancedPanel',
         paxsenix: 'tabPaxsenixPanel',
         lrcred: 'tabLrcRedPanel',
+        openlyrics: 'tabOpenLyricsPanel',
         lrclib: 'tabLrclibPanel',
         check: 'tabCheckPanel',
     };
@@ -82,6 +83,7 @@ function showTab(name) {
     document.getElementById('tabAdvanced').classList.toggle('active', name === 'advanced');
     document.getElementById('tabPaxsenix').classList.toggle('active', name === 'paxsenix');
     document.getElementById('tabLrcRed').classList.toggle('active', name === 'lrcred');
+    document.getElementById('tabOpenLyrics').classList.toggle('active', name === 'openlyrics');
     document.getElementById('tabLrclib').classList.toggle('active', name === 'lrclib');
     document.getElementById('tabCheck').classList.toggle('active', name === 'check');
     // Whisper controls only belong to the alignment flow.
@@ -637,6 +639,45 @@ function showExternalResult({ lrc, syncJson, syncFilename, badge, badgeText, cre
 async function downloadExternalSync() {
     if (!externalSyncJson) return;
     await saveContent(externalSyncJson, externalSyncFilename || "external_sync.json", "application/json");
+}
+
+async function fetchOpenLyrics() {
+    const status = document.getElementById("olStatus");
+    const error = document.getElementById("olError");
+    const badge = document.getElementById("olBadge");
+    const btn = document.getElementById("olFetchBtn");
+    const resultCard = document.getElementById("resultCard");
+    const query = new URLSearchParams({
+        title: document.getElementById("olTitle").value.trim(),
+        artist: document.getElementById("olArtist").value.trim(),
+        isrc: document.getElementById("olIsrc").value.trim(),
+    });
+    error.textContent = "";
+    badge.textContent = "";
+    btn.disabled = true;
+    status.textContent = "Searching Open Lyrics servers...";
+    try {
+        const response = await fetch(`/api/openlyrics?${query}`);
+        const data = await response.json().catch(() => ({}));
+        if (!response.ok) throw new Error(data.error || `Server error: ${response.status}`);
+
+        showExternalResult({
+            lrc: data.lrc,
+            syncJson: data.syncJson,
+            syncFilename: "openlyrics_sync.json",
+            badge,
+            badgeText: data.timing === "word" ? "Word-timed: LRC + char sync" : "Line-timed: LRC only",
+            credit: `Lyrics via Open Lyrics (${data.source})`,
+            creditUrl: "https://github.com/ivLis-Studio/ivLyrics",
+        });
+        status.textContent = "Done! Scroll down to download or publish.";
+        resultCard.scrollIntoView({ behavior: "smooth", block: "start" });
+    } catch (e) {
+        status.textContent = "";
+        error.textContent = `Error: ${e.message}`;
+    } finally {
+        btn.disabled = false;
+    }
 }
 
 async function fetchPaxsenix() {

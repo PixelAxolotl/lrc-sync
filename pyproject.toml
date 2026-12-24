@@ -22,7 +22,7 @@ dependencies = [
 test = ["pytest", "httpx"]
 
 [tool.setuptools]
-py-modules = ["aligner", "cli", "server", "desktop", "downloader", "logger", "accurate", "lrclib", "lrcred", "paxsenix", "ffmpeg_setup", "eventloop"]
+py-modules = ["aligner", "cli", "server", "desktop", "downloader", "logger", "accurate", "lrclib", "lrcred", "paxsenix", "openlyrics", "ffmpeg_setup", "eventloop"]
 
 packages = ["backends", "static"]
 
