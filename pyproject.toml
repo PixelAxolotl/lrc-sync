@@ -27,4 +27,4 @@ py-modules = ["aligner", "cli", "server", "desktop", "downloader", "logger", "ac
 packages = ["backends", "static"]
 
 [tool.setuptools.package-data]
-static = ["*.html", "*.js"]
+static = ["*.html", "*.js", "*.woff2", "*.txt"]
