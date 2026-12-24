@@ -5,215 +5,196 @@
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>LRC Sync - Lyrics to LRC</title>
     <style>
+        @font-face { font-family: "Bricolage"; src: url("display.woff2") format("woff2"); font-weight: 200 800; font-display: swap; }
         :root {
-            --bg: #1a1a2e;
-            --card: #16213e;
-            --field: #0f3460;
-            --field-border: #2a4a7a;
-            --accent: #e94560;
-            --accent-hover: #c73454;
-            --text: #eee;
-            --muted: #a8b2d1;
-            --danger: #ff6b81;
-            --radius: 12px;
+            color-scheme: light dark;
+            --bg: #e6e9f4;
+            --card: #ffffff;
+            --field: #f4f5fb;
+            --field-border: #c3c8de;
+            --text: #171b3a;
+            --muted: #545b7e;
+            --accent: #3b37c4;
+            --mark: #ffcf33;
+            --mark-hover: #ffc105;
+            --mark-ink: #171b3a;
+            --danger: #b3203f;
+            --display: "Bricolage", "Segoe UI", system-ui, sans-serif;
+            --body: "Segoe UI Variable Text", "Segoe UI", -apple-system, BlinkMacSystemFont, Roboto, "Yu Gothic UI", Meiryo, sans-serif;
+        }
+        @media (prefers-color-scheme: dark) {
+            :root {
+                --bg: #111329;
+                --card: #1b1e3d;
+                --field: #15172f;
+                --field-border: #3a3f6b;
+                --text: #eceefa;
+                --muted: #a6abcd;
+                --accent: #a5a2ff;
+                --danger: #ff8a9f;
+            }
         }
         * { box-sizing: border-box; margin: 0; padding: 0; }
-        ::selection { background: var(--accent); color: #fff; }
+        ::selection { background: var(--mark); color: var(--mark-ink); }
         html { -webkit-text-size-adjust: 100%; }
-        body {
-            font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
-            background: var(--bg);
-            color: var(--text);
-            min-height: 100vh;
-            padding: 2.5rem 1.25rem 3rem;
-            line-height: 1.5;
+        body { font-family: var(--body); background: var(--bg); color: var(--text); min-height: 100vh; padding: 0 1.5rem 3rem; line-height: 1.5; }
+        a { color: var(--accent); }
+        .container { max-width: 1040px; margin: 0 auto; }
+
+        header { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 0.5rem 1.5rem; padding: 1.1rem 0 1rem; }
+        h1 { font: 800 1.7rem/1.1 var(--display); letter-spacing: -0.02em; }
+        .tabs { display: flex; flex-wrap: wrap; align-items: center; gap: 0.15rem; }
+        .tab { background: none; border: none; color: var(--muted); width: auto; min-height: 40px; padding: 0.3rem 0.75rem; font-weight: 500; }
+        .tab:hover { background: none; color: var(--text); }
+        .tab.active { color: var(--text); font-weight: 700; background: linear-gradient(transparent 62%, var(--mark) 62%, var(--mark) 88%, transparent 88%); }
+        @media (prefers-color-scheme: dark) { .tab.active { background: linear-gradient(transparent 84%, var(--mark) 84%, var(--mark) 94%, transparent 94%); } }
+        .tab-gap { width: 1px; height: 1.2rem; background: var(--field-border); margin: 0 0.5rem; }
+
+        .card { background: var(--card); border-radius: 16px; padding: 1.5rem; margin-bottom: 1.25rem; }
+        .narrow { max-width: 680px; margin-left: auto; margin-right: auto; }
+        h2 { font: 700 1.15rem/1.3 var(--display); margin-bottom: 0.9rem; }
+
+        /* Sync: the lyric sheet on the left, the song and how to time it on the right. */
+        .sync-grid { display: grid; grid-template-columns: minmax(0, 1fr) 310px; grid-template-areas: "sheet source" "sheet options" "advanced advanced"; grid-template-rows: auto 1fr auto; gap: 1.25rem; align-items: start; margin-bottom: 1.25rem; }
+        .sync-grid .card { margin-bottom: 0; }
+        .sheet { grid-area: sheet; align-self: stretch; display: flex; flex-direction: column; padding: 0; overflow: hidden; }
+        .source { grid-area: source; }
+        .options { grid-area: options; }
+        .advanced { grid-area: advanced; }
+        .sheet > label { font: 700 1.15rem/1.3 var(--display); padding: 1.25rem 1.5rem 0.75rem; margin: 0; }
+        .sheet > label .hint { display: inline; margin-left: 0.5rem; font: 400 0.85rem var(--body); }
+        .editor { flex: 1; display: flex; min-height: 480px; border-top: 1px solid var(--field-border); }
+        .gutter, .editor textarea { font: 1rem/2rem var(--body); padding-top: 0.6rem; padding-bottom: 0.6rem; }
+        .gutter { width: 6.5rem; flex: none; overflow: hidden; white-space: pre; text-align: right; padding-right: 0.8rem; color: var(--muted); opacity: 0.65; font-variant-numeric: tabular-nums; border-right: 1px solid var(--field-border); user-select: none; position: relative; }
+        .gutter > div { position: absolute; right: 0.8rem; top: 0.6rem; }
+        .editor textarea { flex: 1; min-width: 0; border: none; border-radius: 0; background: transparent; resize: none; white-space: pre; overflow: auto; padding-left: 1rem; }
+        .editor textarea:focus-visible { outline-offset: -2px; }
+
+        .field-group { margin-bottom: 0.9rem; }
+        .field-group:last-child { margin-bottom: 0; }
+        .pair { display: grid; grid-template-columns: minmax(0, 2fr) minmax(0, 1fr); gap: 0.75rem; }
+        label { display: block; margin-bottom: 0.35rem; font-weight: 600; font-size: 0.9rem; }
+        .hint { display: block; font-weight: 400; color: var(--muted); font-size: 0.82rem; margin-top: 0.3rem; }
+        label .hint { display: inline; margin: 0 0 0 0.25rem; }
+        .hint:empty { display: none; }
+        input[type="file"], input[type="text"], input[type="url"], input[type="number"], textarea, select {
+            width: 100%; padding: 0.55rem 0.75rem; border: 1px solid var(--field-border); border-radius: 8px;
+            background: var(--field); color: var(--text); font-size: 0.95rem; font-family: inherit;
         }
-        .container { max-width: 860px; margin: 0 auto; }
-        header { text-align: center; margin: 0.5rem 0 1.75rem; }
-        h1 { font-size: 2rem; font-weight: 800; letter-spacing: -0.02em; color: var(--accent); margin-bottom: 0.35rem; }
-        .subtitle { color: var(--muted); font-size: 1rem; max-width: 60ch; margin: 0 auto; }
-        .card {
-            background: var(--card);
-            border: 1px solid rgba(255, 255, 255, 0.07);
-            border-radius: var(--radius);
-            padding: 1.5rem;
-            margin-bottom: 1.25rem;
-            box-shadow: 0 12px 32px rgba(0, 0, 0, 0.35);
-        }
-        .card h2 { font-size: 1.05rem; font-weight: 700; margin-bottom: 1rem; letter-spacing: -0.01em; }
-        label { display: block; margin-bottom: 0.45rem; font-weight: 600; font-size: 0.9rem; }
-        .hint { font-weight: 400; color: var(--muted); font-size: 0.82rem; }
-        input[type="file"],
-        input[type="text"],
-        input[type="url"],
-        input[type="number"],
-        textarea,
-        select {
-            width: 100%;
-            padding: 0.7rem 0.8rem;
-            border: 1px solid var(--field-border);
-            border-radius: 8px;
-            background: var(--field);
-            color: var(--text);
-            font-size: 1rem;
-            font-family: inherit;
-        }
-        /* Keep every form control and action aligned across rows and tabs. */
-        input[type="file"], input[type="text"], input[type="url"],
-        input[type="number"], select, button {
-            min-height: 52px;
-        }
-        .row { align-items: stretch; }
-        .row > div { display: flex; flex-direction: column; }
-        /* Helper text is part of the label area, so it must not push the
-           neighboring field down or make the field beside it float upward. */
-        .row > div > label { min-height: 2.7rem; }
-        .row > div > input, .row > div > select { margin-top: 0; }
-        button { min-height: 52px; }
-        input::placeholder, textarea::placeholder { color: var(--muted); opacity: 0.85; }
-        input:focus-visible, textarea:focus-visible, select:focus-visible, button:focus-visible {
-            outline: 2px solid var(--accent);
-            outline-offset: 2px;
-        }
-        textarea { min-height: 190px; resize: vertical; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; line-height: 1.6; }
-        input[type="file"] { padding: 0.55rem 0.7rem; }
-        input[type="file"]::file-selector-button {
-            background: var(--field-border);
-            color: var(--text);
-            border: none;
-            border-radius: 6px;
-            padding: 0.4rem 0.8rem;
-            margin-right: 0.75rem;
-            font: inherit;
-            font-size: 0.9rem;
-            cursor: pointer;
-        }
+        input[type="file"], input[type="text"], input[type="url"], input[type="number"], select { min-height: 44px; }
+        input::placeholder, textarea::placeholder { color: var(--muted); opacity: 0.8; }
+        input:focus-visible, textarea:focus-visible, select:focus-visible, button:focus-visible, summary:focus-visible, .tip:focus-visible, .check-row:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+        textarea { min-height: 220px; resize: vertical; line-height: 1.8; }
+        input[type="file"] { padding: 0.4rem; font-size: 0.88rem; }
+        input[type="file"]::file-selector-button { background: var(--card); color: var(--text); border: 1px solid var(--field-border); border-radius: 6px; padding: 0.3rem 0.7rem; margin-right: 0.6rem; font: inherit; cursor: pointer; }
         .row { display: flex; gap: 1rem; margin-bottom: 1rem; }
         .row > div { flex: 1; min-width: 0; }
         .row:last-child { margin-bottom: 0; }
-        button {
-            background: var(--accent);
-            color: white;
-            border: none;
-            padding: 0.8rem 2rem;
-            border-radius: 8px;
-            font-size: 1rem;
-            cursor: pointer;
-            width: 100%;
-            font-weight: 700;
-            font-family: inherit;
-            transition: background-color 180ms ease-out, transform 180ms ease-out;
-        }
-        button:hover { background: var(--accent-hover); }
+
+        button { background: var(--mark); color: var(--mark-ink); border: 1px solid transparent; min-height: 46px; padding: 0.6rem 1.4rem; border-radius: 8px; font: 700 1rem var(--display); width: 100%; cursor: pointer; transition: background-color 150ms ease-out; }
+        button:hover { background: var(--mark-hover); }
         button:active { transform: translateY(1px); }
-        button:disabled { background: #555; cursor: not-allowed; transform: none; }
-        .result { display: none; }
-        .result pre {
-            background: var(--field);
-            border: 1px solid var(--field-border);
-            padding: 1rem;
-            border-radius: 8px;
-            overflow-x: auto;
-            white-space: pre-wrap;
-            font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
-            font-size: 0.88rem;
-            line-height: 1.65;
-            max-height: 320px;
-            overflow-y: auto;
-            font-variant-numeric: tabular-nums;
-        }
-        .download-btn { background: var(--field); border: 1px solid var(--field-border); margin-top: 0.75rem; }
-        .download-btn:hover { background: #1a4a7a; }
-        .inline-action { display: inline-block; width: auto; min-height: 34px; padding: 0.3rem 0.7rem; margin: 0 0 0 0.35rem; font-size: 0.85rem; vertical-align: middle; }
-        #cancelBtn:hover { background: var(--danger); border-color: var(--danger); color: #fff; }
+        button:disabled { opacity: 0.45; cursor: not-allowed; transform: none; }
+        #alignBtn { min-height: 54px; font-size: 1.15rem; margin-top: 0.35rem; }
+        .download-btn { background: transparent; color: var(--text); border-color: var(--field-border); margin-top: 0.75rem; }
+        .download-btn:hover { background: var(--field); border-color: var(--accent); }
+        .inline-action { display: inline-block; width: auto; min-height: 34px; padding: 0.2rem 0.7rem; margin: 0 0 0 0.35rem; font-size: 0.85rem; vertical-align: middle; }
+        #cancelBtn:hover { border-color: var(--danger); color: var(--danger); }
         #lrclibRetryBtn { margin-top: 0.5rem; }
-        .divider { border-top: 1px solid rgba(255, 255, 255, 0.1); margin: 1.25rem 0; }
-        .status { text-align: center; color: var(--muted); margin-top: 0.75rem; min-height: 1.4em; font-size: 0.92rem; }
-        .hint { display: block; color: var(--muted); font-size: 0.78rem; margin-top: 0.3rem; min-height: 1.2em; }
-        .error { color: var(--danger); text-align: center; margin-top: 0.75rem; min-height: 1.4em; font-size: 0.92rem; }
+        .divider { border-top: 1px solid var(--field-border); margin: 1.5rem 0; }
+        .status { text-align: center; color: var(--muted); margin-top: 0.6rem; font-size: 0.9rem; }
+        .error { color: var(--danger); text-align: center; margin-top: 0.6rem; font-size: 0.9rem; }
+        .status:empty, .error:empty { margin-top: 0; }
         #progressWrap { margin-top: 1rem; }
-        .tabs { display: flex; flex-wrap: wrap; gap: 0.5rem; margin-bottom: 1rem; border-bottom: 1px solid rgba(255,255,255,0.1); padding-bottom: 0.5rem; }
-        .tab { width: auto; min-height: 52px; padding: 0.45rem 1.1rem; background: var(--field); border: 1px solid var(--field-border); font-weight: 600; }
-        .tab.active { background: var(--accent); border-color: var(--accent); }
-        .lrcred-hit { display: block; width: 100%; text-align: left; margin-top: 0.5rem; padding: 0.65rem 0.8rem; background: var(--field); border: 1px solid var(--field-border); border-radius: 8px; font-weight: 400; }
-        .lrcred-hit:hover { background: #1a4a7a; }
+        .track { background: var(--field); border: 1px solid var(--field-border); border-radius: 99px; height: 12px; overflow: hidden; }
+        #progressFill { background: var(--mark); height: 100%; transform: scaleX(0); transform-origin: left; transition: transform 350ms ease-out; }
+
+        summary { cursor: pointer; font: 700 1.05rem/1.3 var(--display); }
+        details[open] > summary { margin-bottom: 1.25rem; }
+        .settings { display: grid; grid-template-columns: repeat(auto-fit, minmax(250px, 1fr)); gap: 1.1rem 1.75rem; }
+        input[type="range"] { width: 100%; accent-color: var(--accent); height: 1.8rem; }
+        input[type="range"]:disabled { opacity: 0.4; }
+        .checks { grid-column: 1 / -1; display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 0.6rem 1.75rem; border-top: 1px solid var(--field-border); padding-top: 1.1rem; }
+        .check { display: flex; align-items: center; gap: 0.5rem; }
+        .check label { margin: 0; }
+        .check input { width: 1.1rem; height: 1.1rem; accent-color: var(--accent); }
+        .downloads { grid-column: 1 / -1; border-top: 1px solid var(--field-border); padding-top: 1.1rem; }
+        .downloads button { width: auto; margin-top: 0; }
+        .tip { cursor: help; color: var(--muted); display: inline-block; position: relative; font-weight: 400; }
+        .tip:hover::after, .tip:focus-visible::after { content: attr(data-tip); position: absolute; left: -6rem; top: 1.6em; width: max-content; max-width: 260px; background: var(--card); border: 1px solid var(--field-border); color: var(--text); padding: 0.5rem 0.7rem; border-radius: 8px; font: 400 0.8rem/1.45 var(--body); z-index: 50; box-shadow: 0 8px 24px rgba(10, 12, 35, 0.28); }
+
+        .result { display: none; }
+        .result pre { border-top: 1px solid var(--field-border); border-bottom: 1px solid var(--field-border); padding: 0.75rem 0; white-space: pre-wrap; overflow-wrap: anywhere; font: 1.05rem/2 var(--body); max-height: 420px; overflow-y: auto; }
+        .stamp { display: inline-block; min-width: 6.5rem; color: var(--accent); font-size: 0.92rem; font-variant-numeric: tabular-nums; }
+        .actions { display: flex; flex-wrap: wrap; gap: 0.6rem; margin-top: 0.9rem; }
+        .actions button { width: auto; margin-top: 0; }
+        .actions button:first-child { background: var(--mark); color: var(--mark-ink); border-color: transparent; }
+        .actions button:first-child:hover { background: var(--mark-hover); }
+        #resultCredit { display: none; text-align: left; margin-top: 0.65rem; }
+
+        .lrcred-hit { display: block; text-align: left; margin-top: 0.5rem; padding: 0.65rem 0.8rem; background: var(--field); color: var(--text); border-color: var(--field-border); font: 400 0.95rem var(--body); }
+        .lrcred-hit:hover { background: var(--field); border-color: var(--accent); }
         .lrcred-hit-title { display: block; font-weight: 700; }
         .lrcred-hit-meta { display: block; color: var(--muted); font-size: 0.82rem; margin-top: 0.2rem; }
-        .lrcred-model { display: inline-block; margin-left: 0.45rem; padding: 0.05rem 0.4rem; border: 1px solid var(--field-border); border-radius: 999px; font-size: 0.72rem; color: var(--muted); }
-        #resultCredit { display: none; text-align: center; margin-top: 0.65rem; font-size: 0.82rem; }
-        #resultCredit a { color: var(--accent-hover); }
-        .check-row { background: var(--field); border: 1px solid var(--field-border); border-radius: 8px; padding: 0.6rem 0.8rem; margin-top: 0.5rem; font-size: 0.9rem; }
-        .check-row.published { border-color: var(--accent); outline: 2px solid var(--accent); }
-        #tabAdvancedPanel .row > div > label { cursor: help; }
-        #tabAdvancedPanel .row > div { padding: 0.25rem 0; }
-        .tip-wrap { position: relative; }
-        .tip { cursor: help; color: var(--muted); display: inline-block; position: relative; }
-        .tip:hover::after {
-            content: attr(data-tip);
-            position: absolute;
-            left: 0; top: 1.6em;
-            max-width: 280px;
-            width: max-content;
-            background: #0f3460;
-            border: 1px solid var(--field-border);
-            color: var(--text);
-            padding: 0.5rem 0.7rem;
-            border-radius: 8px;
-            font-size: 0.8rem;
-            line-height: 1.45;
-            white-space: normal;
-            z-index: 50;
-            box-shadow: 0 8px 24px rgba(0,0,0,0.45);
-        }
-        input[type="range"] { width: 100%; accent-color: var(--accent); background: transparent; border: none; padding: 0; height: 2.2rem; }
-        .track {
-            background: var(--field);
-            border: 1px solid var(--field-border);
-            border-radius: 8px;
-            height: 20px;
-            overflow: hidden;
-        }
-        #progressFill { background: var(--accent); height: 100%; transform: scaleX(0); transform-origin: left; }
-        @media (prefers-reduced-motion: no-preference) {
-            #progressFill { transition: transform 350ms ease-out; }
-        }
-        ::-webkit-scrollbar { width: 12px; height: 12px; }
-        ::-webkit-scrollbar-track { background: var(--bg); }
-        ::-webkit-scrollbar-thumb { background: var(--field-border); border-radius: 8px; border: 3px solid var(--bg); }
-        @media (max-width: 640px) {
-            body { padding: 1.5rem 0.9rem 2.5rem; }
+        .lrcred-model { display: inline-block; margin-left: 0.45rem; padding: 0.05rem 0.4rem; border: 1px solid var(--field-border); border-radius: 999px; font-size: 0.72rem; }
+        .check-row { background: var(--field); border: 1px solid var(--field-border); border-radius: 8px; padding: 0.6rem 0.8rem; margin-top: 0.5rem; font-size: 0.9rem; cursor: pointer; }
+        .check-row:hover { border-color: var(--accent); }
+        .check-row.published { border-color: var(--mark); box-shadow: inset 0 0 0 2px var(--mark); }
+        .check-detail { margin: 0.5rem 0 1rem; }
+
+        @media (max-width: 780px) {
+            body { padding: 0 0.9rem 2.5rem; }
+            .sync-grid { display: flex; flex-direction: column; align-items: stretch; }
+            .source { order: 1; } .sheet { order: 2; min-height: 26rem; } .options { order: 3; } .advanced { order: 4; }
+            .editor { min-height: 320px; max-height: 60vh; }
+            .gutter { width: 4.75rem; }
             .row { flex-direction: column; }
-            h1 { font-size: 1.7rem; }
             .card { padding: 1.1rem; }
+            .sheet { padding: 0; }
+            .tab-gap { display: none; }
         }
-        @media (prefers-reduced-motion: reduce) {
-            *, *::before, *::after { transition: none !important; }
-        }
+        @media (prefers-reduced-motion: reduce) { *, *::before, *::after { transition: none !important; } }
     </style>
 </head>
 <body>
     <div class="container">
         <header>
             <h1>LRC Sync</h1>
-            <p class="subtitle">Sync your lyrics with audio to create LRC files</p>
-        </header>
-
-        <div class="card">
-            <div class="tabs">
-                <button id="tabMain" class="tab active" onclick="showTab('main')">Main</button>
-                <button id="tabAdvanced" class="tab" onclick="showTab('advanced')">Advanced</button>
+            <nav class="tabs" aria-label="Sections">
+                <button id="tabMain" class="tab active" onclick="showTab('main')">Sync</button>
+                <span class="tab-gap"></span>
                 <button id="tabPaxsenix" class="tab" onclick="showTab('paxsenix')">Paxsenix</button>
                 <button id="tabLrcRed" class="tab" onclick="showTab('lrcred')">lrc.red</button>
-                <button id="tabLrclib" class="tab" onclick="showTab('lrclib')">LRCLIB Upload</button>
+                <button id="tabOpenLyrics" class="tab" onclick="showTab('openlyrics')">Open Lyrics</button>
                 <button id="tabCheck" class="tab" onclick="showTab('check')">Search LRCLIB</button>
+                <span class="tab-gap"></span>
+                <button id="tabLrclib" class="tab" onclick="showTab('lrclib')">Upload to LRCLIB</button>
+            </nav>
+        </header>
+
+        <div id="tabMainPanel" class="sync-grid">
+            <div class="card sheet">
+                <label for="lyrics">Lyrics <span class="hint">One line per lyric line</span></label>
+                <div class="editor">
+                    <div class="gutter" aria-hidden="true"><div id="gutter">––:––.––</div></div>
+                    <textarea id="lyrics" wrap="off" placeholder="Paste the lyrics here"></textarea>
+                </div>
             </div>
-            <div id="tabMainPanel">
-            <div class="row">
-                <div>
-                    <label for="audio">Audio File</label>
+
+            <div class="card source">
+                <h2>Song</h2>
+                <div class="field-group">
+                    <label for="audio">Audio file</label>
                     <input type="file" id="audio" accept="audio/*">
                 </div>
-                <div>
+                <div class="field-group">
+                    <label for="youtubeUrl">Or YouTube URL</label>
+                    <input type="url" id="youtubeUrl" placeholder="https://www.youtube.com/watch?v=...">
+                </div>
+            </div>
+
+            <div class="card options">
+                <div class="field-group">
                     <label for="model">Model</label>
                     <select id="model" onchange="updateEnWarning()">
                         <option value="tiny">Tiny (fastest, least accurate)</option>
@@ -226,26 +207,19 @@
                         <option value="small.en">Small.en (English-only)</option>
                         <option value="medium.en">Medium.en (English-only)</option>
                     </select>
-                    <div id="enWarning" style="display:none; margin-top:0.4rem; font-size:0.82rem; color:var(--danger);">⚠ English-only model: poor/non-English lyrics will transcribe badly. Use a multilingual model for ja/zh/ko/etc.</div>
+                    <div id="enWarning" class="error" style="display:none;">English-only model: other languages will transcribe badly. Use a multilingual model for Japanese, Chinese, Korean and so on.</div>
                 </div>
-                <div>
+                <div class="field-group">
                     <label for="method">Alignment method</label>
                     <select id="method">
                         <option value="stable-ts" selected>stable-ts (default)</option>
                         <option value="whisper">Whisper (faster-whisper)</option>
                     </select>
                 </div>
-            </div>
-            <div class="row">
-                <div>
-                    <label for="youtubeUrl">Or YouTube URL</label>
-                    <input type="url" id="youtubeUrl" placeholder="https://www.youtube.com/watch?v=...">
-                </div>
-            </div>
-            <div class="row">
-                <div>
-                    <label for="language">Language</label>
-                    <select id="language">
+                <div class="field-group pair">
+                    <div>
+                        <label for="language">Language</label>
+                        <select id="language">
                         <option value="" selected>Auto-detect</option>
                         <option value="en">English</option>
                         <option value="ja">Japanese</option>
@@ -268,74 +242,50 @@
                         <option value="nl">Dutch</option>
                         <option value="uk">Ukrainian</option>
                     </select>
+                    </div>
+                    <div>
+                        <label for="offset">Offset (s)</label>
+                        <input type="number" id="offset" value="0" step="0.1">
+                    </div>
                 </div>
-                <div>
-                    <label for="offset">Offset <span class="hint">(seconds)</span></label>
-                    <input type="number" id="offset" value="0" step="0.1">
+                <button id="alignBtn" onclick="align()">Generate LRC</button>
+                <button id="cancelBtn" class="download-btn" style="display:none;" onclick="cancelJob()">Cancel</button>
+                <div id="progressWrap" style="display:none;">
+                    <div class="track"><div id="progressFill"></div></div>
+                    <div id="progressLabel" class="status"></div>
                 </div>
+                <div id="status" class="status" role="status"></div>
+                <div id="error" class="error" role="alert"></div>
             </div>
-            <label for="lyrics">Lyrics <span class="hint">(one line per lyric line)</span></label>
-            <textarea id="lyrics" placeholder="Enter your lyrics here...&#10;One line per lyric line"></textarea>
-            </div>
-            <div id="tabAdvancedPanel" style="display:none;">
-                <div class="row">
-                    <div class="tip-wrap">
-                        <label for="temperature">Temperature <span class="hint" id="temperatureVal">0.0</span> <span class="tip" data-tip="Sampling temperature: 0 = deterministic and safest for lyrics. Raise toward 1.0 only for more varied transcription; higher values risk more mistakes.">ⓘ</span></label>
-                        <input type="range" id="temperature" min="0" max="0.6" step="0.1" value="0" oninput="document.getElementById('temperatureVal').textContent=this.value">
-                    </div>
-                    <div class="tip-wrap">
-                        <label for="beamSize">Beam size <span class="hint" id="beamSizeVal">5</span> <span class="tip" data-tip="Beam size: a wider beam search is slower and measured no better on Japanese. 5 is the default; use 3 for speed.">ⓘ</span></label>
-                        <input type="range" id="beamSize" min="1" max="10" step="1" value="5" oninput="document.getElementById('beamSizeVal').textContent=this.value">
-                    </div>
-                </div>
-                <div class="row">
-                    <div class="tip-wrap">
-                        <label for="bestOf">Best of <span class="hint" id="bestOfVal">5</span> <span class="tip" data-tip="Best of: number of candidates sampled before picking the best result. Pairs with temperature; raise both only for hard tracks, at the cost of speed.">ⓘ</span></label>
-                        <input type="range" id="bestOf" min="1" max="5" step="1" value="5" oninput="document.getElementById('bestOfVal').textContent=this.value">
-                    </div>
-                    <div class="tip-wrap">
-                        <label for="fastMode">Fast preset <span class="tip" data-tip="Greedy decode (beam 1, best_of 1). Measured about 20% faster on a 2-minute clip with a small accuracy cost; overrides Beam size and Best of.">ⓘ</span></label>
-                        <input type="checkbox" id="fastMode" style="margin-top:0.4rem;" onchange="updateFastMode()">
-                    </div>
-                    <div class="field">
-                        <label for="similarity">Matching <span class="hint" id="similarityVal">bigram</span> <span class="tip" data-tip="How lyric lines are matched to transcribed words. 'bigram' is order-sensitive and far better on CJK; 'sets' is the older bag-of-characters score.">ⓘ</span></label>
-                        <select id="similarity" onchange="document.getElementById('similarityVal').textContent=this.value">
+
+            <details class="card advanced" id="advanced">
+                <summary>Advanced settings</summary>
+                <div class="settings">
+                    <div><label for="temperature">Temperature <span class="hint" id="temperatureVal">0.0</span> <span class="tip" tabindex="0" aria-label="Sampling temperature: 0 = deterministic and safest for lyrics. Raise toward 1.0 only for more varied transcription; higher values risk more mistakes." data-tip="Sampling temperature: 0 = deterministic and safest for lyrics. Raise toward 1.0 only for more varied transcription; higher values risk more mistakes.">ⓘ</span></label><input type="range" id="temperature" min="0" max="0.6" step="0.1" value="0" oninput="document.getElementById('temperatureVal').textContent=this.value"></div>
+                    <div><label for="beamSize">Beam size <span class="hint" id="beamSizeVal">5</span> <span class="tip" tabindex="0" aria-label="Beam size: a wider beam search is slower and measured no better on Japanese. 5 is the default; use 3 for speed." data-tip="Beam size: a wider beam search is slower and measured no better on Japanese. 5 is the default; use 3 for speed.">ⓘ</span></label><input type="range" id="beamSize" min="1" max="10" step="1" value="5" oninput="document.getElementById('beamSizeVal').textContent=this.value"></div>
+                    <div><label for="bestOf">Best of <span class="hint" id="bestOfVal">5</span> <span class="tip" tabindex="0" aria-label="Best of: number of candidates sampled before picking the best result. Pairs with temperature; raise both only for hard tracks, at the cost of speed." data-tip="Best of: number of candidates sampled before picking the best result. Pairs with temperature; raise both only for hard tracks, at the cost of speed.">ⓘ</span></label><input type="range" id="bestOf" min="1" max="5" step="1" value="5" oninput="document.getElementById('bestOfVal').textContent=this.value"></div>
+                    <div><label for="similarity">Matching <span class="hint" id="similarityVal">bigram</span> <span class="tip" tabindex="0" aria-label="How lyric lines are matched to transcribed words. 'bigram' is order-sensitive and far better on CJK; 'sets' is the older bag-of-characters score." data-tip="How lyric lines are matched to transcribed words. 'bigram' is order-sensitive and far better on CJK; 'sets' is the older bag-of-characters score.">ⓘ</span></label><select id="similarity" onchange="document.getElementById('similarityVal').textContent=this.value">
                             <option value="bigram" selected>Bigram (recommended)</option>
                             <option value="sets">Bag of characters (legacy)</option>
                             <option value="both">Best of both</option>
-                        </select>
+                        </select></div>
+                    <div><label for="acceptThreshold">Match threshold <span class="hint" id="acceptThresholdVal">0.40</span> <span class="tip" tabindex="0" aria-label="Minimum match score to accept a line. Lines below this are placed by interpolating between their matched neighbours. Lower accepts more lines but risks wrong placements." data-tip="Minimum match score to accept a line. Lines below this are placed by interpolating between their matched neighbours. Lower accepts more lines but risks wrong placements.">ⓘ</span></label><input type="range" id="acceptThreshold" min="0.05" max="0.60" step="0.05" value="0.40" oninput="document.getElementById('acceptThresholdVal').textContent=Number(this.value).toFixed(2)"></div>
+                    <div class="checks">
+                        <div class="check"><input type="checkbox" id="fastMode" onchange="updateFastMode()"><label for="fastMode">Fast preset</label><span class="tip" tabindex="0" aria-label="Greedy decode (beam 1, best_of 1). Measured about 20% faster on a 2-minute clip with a small accuracy cost; overrides Beam size and Best of." data-tip="Greedy decode (beam 1, best_of 1). Measured about 20% faster on a 2-minute clip with a small accuracy cost; overrides Beam size and Best of.">ⓘ</span></div>
+                        <div class="check"><input type="checkbox" id="separateVocals"><label for="separateVocals">Separate vocals</label><span class="tip" tabindex="0" aria-label="Strip instrumentals with Demucs before transcribing. Cleaner vocals, more accurate lyric timing; slower, requires demucs." data-tip="Strip instrumentals with Demucs before transcribing. Cleaner vocals, more accurate lyric timing; slower, requires demucs.">ⓘ</span></div>
+                        <div class="check"><input type="checkbox" id="accurateMode"><label for="accurateMode">Accurate mode</label><span class="tip" tabindex="0" aria-label="Times each line three ways (your model, base and the MMS aligner) and uses the middle one. Slower. The MMS model is for non-commercial use only." data-tip="Times each line three ways (your model, base and the MMS aligner) and uses the middle one. Slower. The MMS model is for non-commercial use only.">ⓘ</span></div>
+                        <div class="check"><input type="checkbox" id="characterLevel" checked onchange="updateCharacterLevelHint()"><label for="characterLevel">Character-level sync</label><span class="tip" tabindex="0" aria-label="Also return words.json and output_sync.json with per-character timings. Off = line-level LRC only, which is all most players need." data-tip="Also return words.json and output_sync.json with per-character timings. Off = line-level LRC only, which is all most players need.">ⓘ</span></div>
                     </div>
-                    <div class="field">
-                        <label for="acceptThreshold">Match threshold <span class="hint" id="acceptThresholdVal">0.40</span> <span class="tip" data-tip="Minimum match score to accept a line. Lines below this are placed by interpolating between their matched neighbours. Lower accepts more lines but risks wrong placements.">ⓘ</span></label>
-                        <input type="range" id="acceptThreshold" min="0.05" max="0.60" step="0.05" value="0.40" oninput="document.getElementById('acceptThresholdVal').textContent=Number(this.value).toFixed(2)">
-                    </div>
-                    <div class="tip-wrap">
-                        <label for="separateVocals">Separate vocals <span class="tip" data-tip="Strip instrumentals with Demucs before transcribing. Cleaner vocals, more accurate lyric timing; slower, requires demucs.">ⓘ</span></label>
-                        <input type="checkbox" id="separateVocals" style="margin-top:0.4rem;">
-                    </div>
-                    <div class="tip-wrap">
-                        <label for="accurateMode">Accurate mode <span class="tip" data-tip="Times each line three ways (your model, base and the MMS aligner) and uses the middle one. Slower. The MMS model is for non-commercial use only.">ⓘ</span></label>
-                        <input type="checkbox" id="accurateMode" style="margin-top:0.4rem;">
-                    </div>
-                    <div class="tip-wrap">
-                        <label for="characterLevel">Character-level sync <span class="tip" data-tip="Also return words.json and output_sync.json with per-character timings. Off = line-level LRC only, which is all most players need.">ⓘ</span></label>
-                        <input type="checkbox" id="characterLevel" checked style="margin-top:0.4rem;" onchange="updateCharacterLevelHint()">
+                    <div id="characterLevelRow" style="display:none; grid-column:1/-1;"><small id="characterLevelHint" class="hint"></small></div>
+                    <div class="downloads">
+                        <button id="downloadModelsBtn" type="button" class="download-btn">Download all models</button>
+                        <div id="downloadModelsStatus" class="hint"></div>
                     </div>
                 </div>
-                <div class="row" id="characterLevelRow" style="display:none;">
-                    <div>
-                        <small id="characterLevelHint" class="hint"></small>
-                    </div>
-                </div>
-                <div class="row">
-                    <div>
-                        <label>Pre-download models</label>
-                        <button id="downloadModelsBtn" type="button" class="download-btn" style="margin-top:0.25rem;">Download all models</button>
-                        <div id="downloadModelsStatus" style="margin-top:0.5rem; font-size:0.85rem; color:#888;"></div>
-                    </div>
-                </div>
+            </details>
         </div>
-            <div id="tabPaxsenixPanel" style="display:none;">
+
+        <div id="tabPaxsenixPanel" class="card narrow" style="display:none;">
             <div class="row">
                 <div>
                     <label for="paxId">Apple Music track URL or ID</label>
@@ -343,13 +293,13 @@
                     <small class="hint">Only Apple Music works — Paxsenix disabled other providers and search. Word-timed tracks give LRC + char sync; line-timed give LRC only.</small>
                 </div>
             </div>
-            <br>
-            <button id="paxFetchBtn" onclick="fetchPaxsenix()">Fetch synced lyrics</button>
+                        <button id="paxFetchBtn" onclick="fetchPaxsenix()">Fetch synced lyrics</button>
             <div id="paxBadge" class="status"></div>
             <div id="paxStatus" class="status" role="status"></div>
             <div id="paxError" class="error" role="alert"></div>
             </div>
-            <div id="tabLrcRedPanel" style="display:none;">
+
+        <div id="tabLrcRedPanel" class="card narrow" style="display:none;">
             <div class="row">
                 <div>
                     <label for="lrcredQuery">Search lrc.red</label>
@@ -357,8 +307,7 @@
                     <small class="hint">Search the free lrc.red catalogue, or paste an ISRC / track URL below.</small>
                 </div>
             </div>
-            <br>
-            <button id="lrcredSearchBtn" onclick="searchLrcRed()">Search</button>
+                        <button id="lrcredSearchBtn" onclick="searchLrcRed()">Search</button>
             <div id="lrcredSearchStatus" class="status" role="status"></div>
             <div id="lrcredSearchError" class="error" role="alert"></div>
             <div id="lrcredResults"></div>
@@ -370,18 +319,41 @@
                     <input type="text" id="lrcredId" placeholder="GBAYE9200070 or https://lrc.red/s/GBAYE9200070" onkeydown="if (event.key === 'Enter') { event.preventDefault(); fetchLrcRed(); }">
                 </div>
             </div>
-            <br>
-            <button id="lrcredFetchBtn" onclick="fetchLrcRed()">Fetch synced lyrics</button>
+                        <button id="lrcredFetchBtn" onclick="fetchLrcRed()">Fetch synced lyrics</button>
             <div id="lrcredBadge" class="status"></div>
             <div id="lrcredStatus" class="status" role="status"></div>
             <div id="lrcredError" class="error" role="alert"></div>
             <p class="hint" style="text-align:center; margin-top:1rem;">Lyrics from <a href="https://lrc.red" target="_blank" rel="noopener">lrc.red</a></p>
             </div>
-            <div id="tabLrclibPanel" style="display:none;">
+
+        <div id="tabOpenLyricsPanel" class="card narrow" style="display:none;">
+            <div class="row">
+                <div>
+                    <label for="olTitle">Title</label>
+                    <input type="text" id="olTitle">
+                </div>
+                <div>
+                    <label for="olArtist">Artist</label>
+                    <input type="text" id="olArtist">
+                </div>
+            </div>
+            <div class="row">
+                <div>
+                    <label for="olIsrc">ISRC <span class="hint">(optional, searches more servers)</span></label>
+                    <input type="text" id="olIsrc" placeholder="GBAYE9200070">
+                </div>
+            </div>
+            <button id="olFetchBtn" onclick="fetchOpenLyrics()">Fetch synced lyrics</button>
+            <div id="olBadge" class="status"></div>
+            <div id="olStatus" class="status" role="status"></div>
+            <div id="olError" class="error" role="alert"></div>
+            </div>
+
+        <div id="tabLrclibPanel" class="card narrow" style="display:none;">
                 <label for="lrclibLrc">Lyrics <span class="hint">(paste synced LRC or plain lyrics, or load a file below)</span></label>
                 <textarea id="lrclibLrc" placeholder="[00:12.00]First line of lyrics&#10;[00:17.50]Second line of lyrics"></textarea>
-                <div id="lrclibIssues" class="error" role="alert"></div>
-                <div class="row" style="margin-top:1rem;">
+                <div id="lrclibIssues" class="error" role="alert" style="margin-bottom:1rem;"></div>
+                <div class="row">
                     <div>
                         <label for="lrclibTrack">Song name</label>
                         <input type="text" id="lrclibTrack" placeholder="Track title">
@@ -412,7 +384,8 @@
                 <button id="lrclibRetryBtn" class="download-btn" style="display:none;" onclick="retryLookup()">Check again for ID</button>
                 <div id="lrclibStatus" class="status" role="status"></div>
             </div>
-            <div id="tabCheckPanel" style="display:none;">
+
+        <div id="tabCheckPanel" class="card narrow" style="display:none;">
             <div class="row">
                     <div>
                         <label for="searchTrack">Song name / LRCLIB ID</label>
@@ -439,28 +412,16 @@
             <div id="checkError" class="error" role="alert"></div>
             <div id="checkResults"></div>
             </div>
-            <div id="whisperActions">
-            <br><br>
-            <button id="alignBtn" onclick="align()">Generate LRC</button>
-            <button id="cancelBtn" class="download-btn" style="display:none; margin-top:0.5rem;" onclick="cancelJob()">Cancel</button>
-            <div id="progressWrap" style="display:none;">
-                <div class="track">
-                    <div id="progressFill"></div>
-                </div>
-                <div id="progressLabel" class="status"></div>
-            </div>
-            <div id="status" class="status" role="status"></div>
-            <div id="error" class="error" role="alert"></div>
-            </div>
-        </div>
 
         <div class="card result" id="resultCard">
             <h2>Result</h2>
             <pre id="result"></pre>
             <div id="resultCredit" class="hint"></div>
-            <button class="download-btn" onclick="downloadLRC()">Download .lrc</button>
-            <button id="wordsBtn" class="download-btn" onclick="downloadWords()">Download words.json</button>
-            <button id="syncBtn" class="download-btn" onclick="downloadSync()">Download output_sync.json</button>
+            <div class="actions">
+                <button class="download-btn" onclick="downloadLRC()">Download .lrc</button>
+                <button id="wordsBtn" class="download-btn" onclick="downloadWords()">Download words.json</button>
+                <button id="syncBtn" class="download-btn" onclick="downloadSync()">Download output_sync.json</button>
+            </div>
         </div>
     </div>
 

@@ -40,9 +40,9 @@ function hideProgress() {
 function showTab(name) {
     const panels = {
         main: 'tabMainPanel',
-        advanced: 'tabAdvancedPanel',
         paxsenix: 'tabPaxsenixPanel',
         lrcred: 'tabLrcRedPanel',
+        openlyrics: 'tabOpenLyricsPanel',
         lrclib: 'tabLrclibPanel',
         check: 'tabCheckPanel',
     };
@@ -50,14 +50,11 @@ function showTab(name) {
         document.getElementById(panelId).style.display = name === key ? '' : 'none';
     }
     document.getElementById('tabMain').classList.toggle('active', name === 'main');
-    document.getElementById('tabAdvanced').classList.toggle('active', name === 'advanced');
     document.getElementById('tabPaxsenix').classList.toggle('active', name === 'paxsenix');
     document.getElementById('tabLrcRed').classList.toggle('active', name === 'lrcred');
+    document.getElementById('tabOpenLyrics').classList.toggle('active', name === 'openlyrics');
     document.getElementById('tabLrclib').classList.toggle('active', name === 'lrclib');
     document.getElementById('tabCheck').classList.toggle('active', name === 'check');
-    // Whisper controls only belong to the alignment flow.
-    const isAlignTab = name === 'main' || name === 'advanced';
-    document.getElementById('whisperActions').style.display = isAlignTab ? '' : 'none';
     if (name === 'lrclib') {
         // Hand a freshly generated LRC over, but never clobber typed or loaded text.
         const box = document.getElementById('lrclibLrc');
@@ -106,8 +103,42 @@ function updateCharacterLevelHint() {
         "Line-level only: returns the .lrc and its timestamps. No words.json or output_sync.json.";
 }
 
+// One empty time slot beside each line that will get a timestamp.
+function updateGutter() {
+    const box = document.getElementById("lyrics");
+    const gutter = document.getElementById("gutter");
+    if (!box || !gutter) return;
+    gutter.textContent = box.value
+        ? box.value.split("\n").map((l) => (l.trim() ? "––:––.––" : "")).join("\n")
+        : "––:––.––";
+    gutter.style.transform = `translateY(${-box.scrollTop}px)`;
+}
+
 const lyricsBox = document.getElementById("lyrics");
-if (lyricsBox) lyricsBox.addEventListener("input", () => showDetectedLanguage(null));
+if (lyricsBox) {
+    lyricsBox.addEventListener("input", () => {
+        showDetectedLanguage(null);
+        updateGutter();
+    });
+    lyricsBox.addEventListener("scroll", updateGutter);
+    // The browser may restore typed lyrics after a reload.
+    window.addEventListener("pageshow", updateGutter);
+}
+
+// Show the LRC with its timestamps set apart from the words.
+function renderResult(text) {
+    const box = document.getElementById("result");
+    box.textContent = "";
+    text.split("\n").forEach((line, i) => {
+        if (i) box.append("\n");
+        const m = line.match(/^(\[\d{1,3}:\d{2}(?:[.:]\d{1,3})?\])(.*)$/);
+        if (!m) return box.append(line);
+        const stamp = document.createElement("span");
+        stamp.className = "stamp";
+        stamp.textContent = m[1];
+        box.append(stamp, m[2]);
+    });
+}
 
 // Search and Upload panels share the same song fields — keep each pair in sync.
 const lrclibPairs = [["lrclibTrack", "searchTrack"], ["lrclibArtist", "searchArtist"], ["lrclibDuration", "searchDuration"], ["lrclibAlbum", "searchAlbum"]];
@@ -316,7 +347,6 @@ async function align() {
     const status = document.getElementById("status");
     const error = document.getElementById("error");
     const resultCard = document.getElementById("resultCard");
-    const result = document.getElementById("result");
     const btn = document.getElementById("alignBtn");
 
     // Validation
@@ -433,8 +463,9 @@ async function align() {
                 externalSyncJson = "";
                 externalSyncFilename = "";
                 setResultCredit("");
-                result.textContent = lrcResult;
+                renderResult(lrcResult);
                 resultCard.style.display = "block";
+                resultCard.scrollIntoView({ behavior: "smooth", block: "nearest" });
                 status.textContent = "Done!";
                 const syncBtn = document.getElementById("syncBtn");
                 if (syncBtn) syncBtn.onclick = downloadSync;
@@ -592,9 +623,8 @@ function showExternalResult({ lrc, syncJson, syncFilename, badge, badgeText, cre
     externalSyncFilename = syncFilename || "";
     lastJobId = "";
 
-    const result = document.getElementById("result");
     const resultCard = document.getElementById("resultCard");
-    result.textContent = lrcResult;
+    renderResult(lrcResult);
     resultCard.style.display = "block";
     if (badge) badge.textContent = badgeText || "";
     setResultCredit(credit || "", creditUrl || "");
@@ -616,6 +646,45 @@ function showExternalResult({ lrc, syncJson, syncFilename, badge, badgeText, cre
 async function downloadExternalSync() {
     if (!externalSyncJson) return;
     await saveContent(externalSyncJson, externalSyncFilename || "external_sync.json", "application/json");
+}
+
+async function fetchOpenLyrics() {
+    const status = document.getElementById("olStatus");
+    const error = document.getElementById("olError");
+    const badge = document.getElementById("olBadge");
+    const btn = document.getElementById("olFetchBtn");
+    const resultCard = document.getElementById("resultCard");
+    const query = new URLSearchParams({
+        title: document.getElementById("olTitle").value.trim(),
+        artist: document.getElementById("olArtist").value.trim(),
+        isrc: document.getElementById("olIsrc").value.trim(),
+    });
+    error.textContent = "";
+    badge.textContent = "";
+    btn.disabled = true;
+    status.textContent = "Searching Open Lyrics servers...";
+    try {
+        const response = await fetch(`/api/openlyrics?${query}`);
+        const data = await response.json().catch(() => ({}));
+        if (!response.ok) throw new Error(data.error || `Server error: ${response.status}`);
+
+        showExternalResult({
+            lrc: data.lrc,
+            syncJson: data.syncJson,
+            syncFilename: "openlyrics_sync.json",
+            badge,
+            badgeText: data.timing === "word" ? "Word-timed: LRC + char sync" : "Line-timed: LRC only",
+            credit: `Lyrics via Open Lyrics (${data.source})`,
+            creditUrl: "https://github.com/ivLis-Studio/ivLyrics",
+        });
+        status.textContent = "Done! Scroll down to download or publish.";
+        resultCard.scrollIntoView({ behavior: "smooth", block: "start" });
+    } catch (e) {
+        status.textContent = "";
+        error.textContent = `Error: ${e.message}`;
+    } finally {
+        btn.disabled = false;
+    }
 }
 
 async function fetchPaxsenix() {
@@ -966,13 +1035,13 @@ async function searchLrclib() {
             const hl = isPub ? " published" : "";
             const dur = r.duration != null ? `${escHtml(Math.round(r.duration))}s` : "—";
             const lrc = escHtml((r.syncedLyrics || r.plainLyrics || "").trim());
-            return `<div class="check-row${hl}" style="cursor:pointer;" onclick="toggleLrclibDetail(${i})"><strong>${escHtml(r.trackName)}` +
+            return `<div class="check-row${hl}" role="button" tabindex="0" onclick="toggleLrclibDetail(${i})" onkeydown="if (event.key === 'Enter' || event.key === ' ') { event.preventDefault(); this.click(); }"><strong>${escHtml(r.trackName)}` +
                 `</strong> — ${escHtml(r.artistName)}<br>` +
                 `<span class="hint">ID: ${escHtml(r.id)} · ${escHtml(r.albumName || "no album")} · ${dur} · ` +
                 `${synced ? "synced" : "plain only"}${isPoss ? " · possible match (unconfirmed)" : ""}</span></div>` +
-                `<div class="check-detail" id="checkDetail-${i}" style="display:none; margin:0.5rem 0 1rem 0; padding:0.5rem; border:1px solid var(--field-border, #ccc); border-radius:6px;">` +
+                `<div class="check-detail" id="checkDetail-${i}" style="display:none;">` +
                 `<label>Full LRC (LRCLIB id: ${escHtml(r.id)})</label>` +
-                `<textarea readonly style="width:100%; min-height:10rem; margin-top:0.25rem;">${lrc}</textarea>` +
+                `<textarea readonly>${lrc}</textarea>` +
                 `<div style="margin-top:0.5rem;"><button class="download-btn" onclick="event.stopPropagation(); copyLrclibId(${i})">Copy LRCLIB ID</button></div>` +
                 `</div>`;
         }).join("");

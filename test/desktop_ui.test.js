@@ -17,6 +17,7 @@ function ui() {
                 };
             },
         },
+        window: { addEventListener() {} },
         performance,
         requestAnimationFrame(fn) { frames.set(++id, fn); return id; },
         cancelAnimationFrame(id) { frames.delete(id); },
