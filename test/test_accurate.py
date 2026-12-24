@@ -1,3 +1,6 @@
+import sys
+import types
+
 import accurate
 import aligner
 from aligner import LineTimestamp, WordTimestamp
@@ -73,9 +76,9 @@ def test_romanizes_latin_and_hangul_without_extra_packages():
 
 def test_pair_of_models_stays_loaded(monkeypatch):
     from backends import stablets_backend as sb
-    import stable_whisper
 
-    monkeypatch.setattr(stable_whisper, "load_faster_whisper", lambda *a, **k: object())
+    fake = types.SimpleNamespace(load_faster_whisper=lambda *a, **k: object())
+    monkeypatch.setitem(sys.modules, "stable_whisper", fake)  # not installed in CI
     monkeypatch.setattr(aligner, "_already_downloaded", lambda name: True)
     monkeypatch.setattr(sb, "_MODEL_CACHE", {})
     monkeypatch.setattr(sb, "_PAIR", set())
