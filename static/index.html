@@ -311,6 +311,10 @@
                         <input type="checkbox" id="separateVocals" style="margin-top:0.4rem;">
                     </div>
                     <div class="tip-wrap">
+                        <label for="accurateMode">Accurate mode <span class="tip" data-tip="Times each line three ways (your model, base and the MMS aligner) and uses the middle one. Slower. The MMS model is for non-commercial use only.">ⓘ</span></label>
+                        <input type="checkbox" id="accurateMode" style="margin-top:0.4rem;">
+                    </div>
+                    <div class="tip-wrap">
                         <label for="characterLevel">Character-level sync <span class="tip" data-tip="Also return words.json and output_sync.json with per-character timings. Off = line-level LRC only, which is all most players need.">ⓘ</span></label>
                         <input type="checkbox" id="characterLevel" checked style="margin-top:0.4rem;" onchange="updateCharacterLevelHint()">
                     </div>

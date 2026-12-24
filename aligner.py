@@ -1123,6 +1123,54 @@ def _strictly_increasing(lines: list[LineTimestamp]) -> list[LineTimestamp]:
     return out
 
 
+def _refine_lines(result, wav_path, lyrics_lines, line_timestamps, words, spans,
+                  language, model_size, method, progress_callback,
+                  decode_options, match_options):
+    """Accurate mode: move each line to the middle of three start times.
+
+    Returns the new lines, and the words shifted along with their line so the
+    character sync still starts where the line does. If the extra timings
+    cannot be made, the originals come back with a warning.
+    """
+    import accurate
+
+    missing = accurate.missing_packages("".join(lyrics_lines), language)
+    if missing:
+        result.warnings.append(
+            f"Accurate mode skipped. Install: pip install {' '.join(missing)}")
+        return line_timestamps, words
+    second = accurate.second_model(model_size)
+    if method == "stable-ts":
+        from backends import stablets_backend
+        stablets_backend.keep_together(model_size, second)
+    try:
+        mms = accurate.mms_line_starts(
+            wav_path, [lt.line for lt in line_timestamps], language, progress_callback)
+        other_words = get_backend(method)(
+            wav_path, lyrics_lines, language, second,
+            progress_callback=progress_callback, warnings=[], **decode_options)
+        other = match_lyrics_to_words(lyrics_lines, other_words, **match_options)[0]
+    except Exception as exc:
+        if str(exc) == "Cancelled":  # the web UI cancels through the callback
+            raise
+        log("WARN", f"Accurate mode failed: {exc}")
+        result.warnings.append(f"Accurate mode skipped: {exc}")
+        return line_timestamps, words
+
+    starts = accurate.middle_starts(
+        [lt.start for lt in line_timestamps], [lt.start for lt in other], mms)
+    words = [WordTimestamp(w.word, w.start, w.end, w.confidence) for w in words]
+    spoken = _norm_words_for_spans(words)
+    for old, start, span in zip(line_timestamps, starts, spans):
+        if span is not None:
+            for word in spoken[span[0]:span[1] + 1]:
+                word.start = max(0.0, word.start + start - old.start)
+                word.end = max(0.0, word.end + start - old.start)
+    lines = [LineTimestamp(line=old.line, start=start)
+             for old, start in zip(line_timestamps, starts)]
+    return lines, words
+
+
 def format_lrc(
     lines: list[LineTimestamp],
     offset: float = 0.0,
@@ -1273,6 +1321,7 @@ def align(
     accept_threshold: float = 0.4,
     interpolate_fallback: bool = True,
     method: str = "stable-ts",
+    accurate: bool = False,
 ) -> AlignmentResult:
     """
     Full alignment pipeline: audio + lyrics → LRC.
@@ -1289,6 +1338,8 @@ def align(
         separate_vocals: Strip instrumentals with Demucs before transcribing
         interpolate_fallback: Place unmatched lines between their matched
             neighbours; False places them at the previous line + 1s
+        accurate: Also time the lines with a second model and the MMS aligner
+            and use the middle start time (see accurate.py). Slower.
 
     Returns:
         AlignmentResult with lines, LRC text, and warnings
@@ -1333,7 +1384,8 @@ def align(
                    model_size, language, offset, progress_callback, temperature,
                    beam_size, best_of, separate_vocals, initial_prompt,
                    fallback_temperatures, drop_looped, similarity_mode,
-                   accept_threshold, interpolate_fallback, method, timings)
+                   accept_threshold, interpolate_fallback, method, timings,
+                   accurate)
     finally:
         if os.path.exists(wav_path):
             os.remove(wav_path)
@@ -1346,7 +1398,8 @@ def _align_wav(result, audio_path, wav_path, lyrics_text, lyrics_lines,
                model_size, language, offset, progress_callback, temperature,
                beam_size, best_of, separate_vocals, initial_prompt,
                fallback_temperatures, drop_looped, similarity_mode,
-               accept_threshold, interpolate_fallback, method, timings) -> None:
+               accept_threshold, interpolate_fallback, method, timings,
+               accurate=False) -> None:
     """Transcribe the converted audio, match the lyrics and fill in `result`."""
     # Read length from the WAV we just made — it is the same clock the LRC
     # timestamps use, so the UI's LRCLIB duration matches the sync output.
@@ -1458,6 +1511,19 @@ def _align_wav(result, audio_path, wav_path, lyrics_text, lyrics_lines,
             interpolate_fallback=interpolate_fallback)
         timings["match"] = round(time.perf_counter() - _t, 3)
         result.warnings.extend(warnings)
+        if accurate:
+            _t = time.perf_counter()
+            line_timestamps, words = _refine_lines(
+                result, wav_path, lyrics_lines, line_timestamps, words, spans,
+                language, model_size, method, progress_callback,
+                dict(temperature=temperature, beam_size=beam_size, best_of=best_of,
+                     initial_prompt=initial_prompt,
+                     fallback_temperatures=fallback_temperatures,
+                     drop_looped=drop_looped),
+                dict(similarity_mode=similarity_mode,
+                     accept_threshold=accept_threshold,
+                     interpolate_fallback=interpolate_fallback))
+            timings["accurate"] = round(time.perf_counter() - _t, 3)
         result.lines = line_timestamps
         result.spans = spans
         # Keep raw transcription words with the same offset applied as the LRC.

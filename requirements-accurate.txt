@@ -1,0 +1,5 @@
+# Extra packages for accurate mode (--accurate) with Japanese or Chinese lyrics.
+mecab-python3
+ipadic
+pykakasi
+pypinyin

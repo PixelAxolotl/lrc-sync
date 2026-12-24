@@ -123,6 +123,7 @@ Options:
 - `--fast`: speed preset — beam size 1 and best_of 1 (greedy decode). About
   20% faster on a 2-minute clip with a small accuracy cost; overrides
   `--beam-size` / `--best-of`
+- `--accurate`: see [Accurate mode](#accurate-mode)
 - `--characterlevel`: also write `words.json`
 - `--similarity`: line matching score, `bigram` (default) | `sets` | `both`
 - `--method`: alignment backend, `stable-ts` (default) | `whisper`
@@ -212,6 +213,23 @@ python check_publish.py --artist "Artist" --track "Song" --duration 215
 - `GET /api/lrcred/search?q=...&after=...` — search lrc.red; `after` is the previous response's `next` cursor
 - `GET /api/paxsenix?id=...` — fetch synced lyrics from Paxsenix by Apple Music ID
 - Legacy: `POST /api/align`, `POST /api/youtube`
+
+## Accurate mode
+
+`--accurate` (web UI: **Accurate mode** under Advanced) times every line three
+ways and uses the middle start time: your chosen model, `base` (`small` if you
+chose `base`), and Meta's MMS forced aligner. On the 10 songs below it raised
+the lines within 1s from 86% to 91% of all 456 lines, for about 40 extra
+seconds per song on 4 CPU cores. The combination was picked on those songs, so
+expect a bit less on others.
+
+The first use downloads the MMS model (about 360 MB,
+[Mes51/potlyrics-align](https://huggingface.co/Mes51/potlyrics-align)). **Its
+license is CC-BY-NC 4.0: non-commercial use only.** Japanese and Chinese lyrics
+also need `pip install -r requirements-accurate.txt`.
+
+Line times come from the combined result. Character times move with their line;
+`words.json` shows the moved words too.
 
 ## Accuracy benchmark
 

@@ -15,6 +15,18 @@ import threading
 import time
 
 _MODEL_CACHE: dict = {}  # only the last model: they are large
+_PAIR: set = set()  # accurate mode's two models, which stay loaded together
+
+
+def keep_together(*model_sizes: str) -> None:
+    """Keep these models loaded side by side, so jobs don't keep reloading them.
+
+    Freeing and reloading them on every song made the memory use climb by
+    gigabytes. Loading any other model drops the pair again.
+    """
+    _PAIR.clear()
+    _PAIR.update(model_sizes)
+
 _LOAD_LOCK = threading.Lock()  # the start-up warm-up and a job can overlap
 
 
@@ -48,7 +60,11 @@ def _load_model_locked(model_size: str, progress_callback=None):
                 f"Downloading '{model_size}' from Hugging Face...",
             )
 
-    _MODEL_CACHE.clear()  # free the old model before loading the new one
+    if model_size not in _PAIR:
+        _PAIR.clear()
+    for other in list(_MODEL_CACHE):  # free the old model before loading the new one
+        if other not in _PAIR:
+            del _MODEL_CACHE[other]
     try:
         model = stable_whisper.load_faster_whisper(
             aligner._model_source(model_size),

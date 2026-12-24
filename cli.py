@@ -84,6 +84,10 @@ def main():
     add("--fast", action="store_true",
                         help="Speed preset: beam size 1 and best_of 1 "
                              "(faster, less accurate than the defaults)")
+    add("--accurate", action="store_true",
+                        help="Time each line three ways (chosen model, base, MMS) and "
+                             "use the middle one. Slower. The MMS model is for "
+                             "non-commercial use only.")
     add(
         "--similarity", default="bigram",
         choices=["bigram", "sets", "both"],
@@ -170,6 +174,7 @@ def main():
             accept_threshold=args.accept_threshold,
             interpolate_fallback=not args.no_interpolate,
             method=args.method,
+            accurate=args.accurate,
         )
 
         # Print warnings

@@ -385,6 +385,7 @@ async function align() {
     formData.append("separate_vocals", document.getElementById("separateVocals").checked);
     formData.append("character_level", characterLevel ? "true" : "false");
     if (document.getElementById("fastMode")?.checked) formData.append("fast", "true");
+    if (document.getElementById("accurateMode")?.checked) formData.append("accurate", "true");
     // Matching knobs: server defaults are the tuned values, so only send
     // overrides when the user has actually changed them.
     const simEl = document.getElementById("similarity");
