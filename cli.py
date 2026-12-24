@@ -112,6 +112,8 @@ def main():
         help="Track duration in seconds for LRCLIB publish"
     )
     add("--album", help="Album name for LRCLIB publish (optional)")
+    add("--replace", action="store_true",
+        help="Publish even if LRCLIB already has other lyrics for the song")
     add(
         "--method", default="stable-ts",
         choices=["stable-ts", "whisper"],
@@ -122,8 +124,8 @@ def main():
 
     # Fail before the slow alignment, not after it.
     if args.publish and not (args.track and args.artist
-                             and args.duration and args.duration > 0):
-        parser.error("--publish requires --track, --artist, and a positive --duration")
+                             and args.duration and 1 <= args.duration <= 3600):
+        parser.error("--publish requires --track, --artist, and a --duration of 1 to 3600")
 
     # Redirected stdout on Windows uses a legacy code page that cannot encode
     # most lyrics.
@@ -201,19 +203,28 @@ def main():
 
         # Publish to LRCLIB
         if args.publish:
-            from lrclib import publish_lrc, validate_lrc
+            from lrclib import ExistingLyrics, publish_lrc, validate_lrc
             problems = validate_lrc(result.lrc_text)
             if problems["duplicates"] or problems["out_of_order"]:
                 log("ERROR", f"Not published: timestamps must be strictly increasing ({problems})")
                 sys.exit(1)
             log("INFO", "Publishing to LRCLIB...", file=sys.stderr)
-            publish_lrc(
-                track_name=args.track,
-                artist_name=args.artist,
-                duration=args.duration,
-                lrc_text=result.lrc_text,
-                album_name=args.album,
-            )
+            try:
+                publish_lrc(
+                    track_name=args.track,
+                    artist_name=args.artist,
+                    duration=args.duration,
+                    lrc_text=result.lrc_text,
+                    album_name=args.album,
+                    replace=args.replace,
+                )
+            except ExistingLyrics as e:
+                log("ERROR", f"Not published: {e}. Add --replace to replace it.",
+                    file=sys.stderr)
+                sys.exit(1)
+            except (ValueError, RuntimeError) as e:
+                log("ERROR", f"Not published: {e}", file=sys.stderr)
+                sys.exit(1)
             log("INFO", "Published to LRCLIB.", file=sys.stderr)
     finally:
         # Clean up temp file

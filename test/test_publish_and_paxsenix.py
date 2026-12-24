@@ -31,12 +31,13 @@ def lrclib_server(monkeypatch):
     class Response(io.BytesIO):
         status = 201
 
-    def fake(req, timeout=30, action="request"):
+    def fake(req, timeout=30, action="request", attempts=1):
         calls[action] = req
         return Response({
             "challenge request": json.dumps({"prefix": "a", "target": "F" * 64}).encode(),
             "lookup": b'{"id": 5}', "publish": b""}[action])
     monkeypatch.setattr(lrclib, "_urlopen_with_retries", fake)
+    monkeypatch.setattr(lrclib, "search_records", lambda *a: [])
     return calls
 
 
