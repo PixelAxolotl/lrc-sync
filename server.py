@@ -285,6 +285,7 @@ def _run_job(
     source_filename: str = None,
     method: str = "stable-ts",
     character_level: bool = True,
+    accurate: bool = False,
 ):
     """Background worker: download (if URL) + align, storing progress."""
     def cb(stage, percent, message):
@@ -325,6 +326,7 @@ def _run_job(
             similarity_mode=similarity_mode,
             accept_threshold=accept_threshold,
             method=method,
+            accurate=accurate,
         )
         if _job_cancelled(job_id):
             raise RuntimeError("Cancelled")
@@ -397,6 +399,7 @@ def create_job(
     method: str = Form("stable-ts"),
     character_level: bool = Form(None),
     fast: bool = Form(False),
+    accurate: bool = Form(False),
 ):
     """Start an alignment job. Returns {"job_id": ...} immediately."""
     if character_level is None:
@@ -454,6 +457,7 @@ def create_job(
             "source_filename": audio.filename if audio is not None else None,
             "method": method,
             "character_level": bool(character_level),
+            "accurate": accurate,
         },
         daemon=True,
     )
