@@ -1149,7 +1149,9 @@ def _refine_lines(result, wav_path, lyrics_lines, line_timestamps, words, spans,
         other_words = get_backend(method)(
             wav_path, lyrics_lines, language, second,
             progress_callback=progress_callback, warnings=[], **decode_options)
-        other = match_lyrics_to_words(lyrics_lines, other_words, **match_options)[0]
+        other = (_lines_from_aligned_words(lyrics_lines, other_words)
+                 or match_lyrics_to_words(lyrics_lines, other_words,
+                                          return_spans=True, **match_options))[0]
     except Exception as exc:
         if str(exc) == "Cancelled":  # the web UI cancels through the callback
             raise
@@ -1169,6 +1171,44 @@ def _refine_lines(result, wav_path, lyrics_lines, line_timestamps, words, spans,
     lines = [LineTimestamp(line=old.line, start=start)
              for old, start in zip(line_timestamps, starts)]
     return lines, words
+
+
+def _lines_from_aligned_words(lyrics_lines, words):
+    """Line times read straight off align()'s words, or None if not possible.
+
+    align() returns the lyrics themselves, timed, in order. Matching them back
+    to the lines by resemblance can pick the wrong copy of a repeated line.
+    Transcribed words don't spell out the lyrics, so they give None here.
+    Returns the same (lines, warnings, spans) as match_lyrics_to_words().
+    """
+    def squash(text):
+        return "".join(text.split())
+
+    kept = [line.strip() for line in lyrics_lines if line.strip()]
+    spoken = [any(c.isalnum() for c in line) for line in kept]
+    if (not any(spoken) or "".join(squash(w.word) for w in words)
+            != "".join(squash(t) for t, said in zip(kept, spoken) if said)):
+        return None
+    usable = {id(w) for w in _norm_words_for_spans(words)}
+    lines, spans = [], []
+    i = index = 0  # position in words, and in the words the spans count
+    previous = 0.0
+    for text, said in zip(kept, spoken):
+        start, count = previous, 0
+        if said:
+            need = len(squash(text))
+            start = max(previous, words[i].start)
+            while need > 0:
+                need -= len(squash(words[i].word))
+                count += id(words[i]) in usable
+                i += 1
+            if need:  # a word runs across two lines
+                return None
+        lines.append(LineTimestamp(line=text, start=start))
+        spans.append((index, index + count - 1) if count else None)
+        index += count
+        previous = start
+    return lines, [], spans
 
 
 def format_lrc(
@@ -1504,11 +1544,13 @@ def _align_wav(result, audio_path, wav_path, lyrics_text, lyrics_lines,
         if progress_callback:
             progress_callback("matching", 0, "Matching lyrics...")
         _t = time.perf_counter()
-        line_timestamps, warnings, spans = match_lyrics_to_words(
-            lyrics_lines, words, return_spans=True,
-            similarity_mode=similarity_mode,
-            accept_threshold=accept_threshold,
-            interpolate_fallback=interpolate_fallback)
+        line_timestamps, warnings, spans = (
+            _lines_from_aligned_words(lyrics_lines, words)
+            or match_lyrics_to_words(
+                lyrics_lines, words, return_spans=True,
+                similarity_mode=similarity_mode,
+                accept_threshold=accept_threshold,
+                interpolate_fallback=interpolate_fallback))
         timings["match"] = round(time.perf_counter() - _t, 3)
         result.warnings.extend(warnings)
         if accurate:

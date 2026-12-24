@@ -59,6 +59,8 @@ def test_no_interpolate_reaches_the_matcher(run, monkeypatch, flag, expected):
         seen.update(k)
         return real(*a, **k)
     monkeypatch.setattr(aligner, "match_lyrics_to_words", spy)
+    # The fake words spell the lyrics, which would skip the matcher.
+    monkeypatch.setattr(aligner, "_lines_from_aligned_words", lambda *a: None)
     run(*flag)
     assert seen["interpolate_fallback"] is expected
 
