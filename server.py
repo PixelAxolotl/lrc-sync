@@ -656,6 +656,27 @@ def paxsenix_endpoint(id: str):
     return result
 
 
+@app.get("/api/openlyrics")
+def openlyrics_endpoint(title: str = "", artist: str = "", isrc: str = ""):
+    """Fetch synced lyrics from the Open Lyrics servers (see openlyrics.py).
+
+    Takes an ISRC, or a title and artist. Word-timed results also return
+    "syncJson" in output_sync.json shape.
+    """
+    import openlyrics
+
+    if max(len(title), len(artist), len(isrc)) > 200:
+        return JSONResponse(status_code=400, content={"error": "Query is too long"})
+    try:
+        return openlyrics.find_lyrics(title=title, artist=artist, isrc=isrc)
+    except ValueError as e:
+        return JSONResponse(status_code=400, content={"error": str(e)})
+    except openlyrics.NotFound as e:
+        return JSONResponse(status_code=404, content={"error": str(e)})
+    except openlyrics.Unreachable as e:
+        return JSONResponse(status_code=502, content={"error": str(e)})
+
+
 @app.get("/api/lrcred/search")
 def lrcred_search_endpoint(q: str = "", after: Optional[str] = None):
     """Search the lrc.red catalogue, including its featured songs for empty q."""

@@ -165,6 +165,7 @@
                 <span class="tab-gap"></span>
                 <button id="tabPaxsenix" class="tab" onclick="showTab('paxsenix')">Paxsenix</button>
                 <button id="tabLrcRed" class="tab" onclick="showTab('lrcred')">lrc.red</button>
+                <button id="tabOpenLyrics" class="tab" onclick="showTab('openlyrics')">Open Lyrics</button>
                 <button id="tabCheck" class="tab" onclick="showTab('check')">Search LRCLIB</button>
                 <span class="tab-gap"></span>
                 <button id="tabLrclib" class="tab" onclick="showTab('lrclib')">Upload to LRCLIB</button>
@@ -323,6 +324,29 @@
             <div id="lrcredStatus" class="status" role="status"></div>
             <div id="lrcredError" class="error" role="alert"></div>
             <p class="hint" style="text-align:center; margin-top:1rem;">Lyrics from <a href="https://lrc.red" target="_blank" rel="noopener">lrc.red</a></p>
+            </div>
+
+        <div id="tabOpenLyricsPanel" class="card narrow" style="display:none;">
+            <div class="row">
+                <div>
+                    <label for="olTitle">Title</label>
+                    <input type="text" id="olTitle">
+                </div>
+                <div>
+                    <label for="olArtist">Artist</label>
+                    <input type="text" id="olArtist">
+                </div>
+            </div>
+            <div class="row">
+                <div>
+                    <label for="olIsrc">ISRC <span class="hint">(optional, searches more servers)</span></label>
+                    <input type="text" id="olIsrc" placeholder="GBAYE9200070">
+                </div>
+            </div>
+            <button id="olFetchBtn" onclick="fetchOpenLyrics()">Fetch synced lyrics</button>
+            <div id="olBadge" class="status"></div>
+            <div id="olStatus" class="status" role="status"></div>
+            <div id="olError" class="error" role="alert"></div>
             </div>
 
         <div id="tabLrclibPanel" class="card narrow" style="display:none;">

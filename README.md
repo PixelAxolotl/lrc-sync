@@ -97,6 +97,22 @@ python server.py
 LRC_RED_CONTACT=you@example.com python server.py
 ```
 
+### Open Lyrics
+
+Fetches already-synced lyrics from the public servers behind the Open Lyrics
+provider in [ivLyrics](https://github.com/ivLis-Studio/ivLyrics): the **Open
+Lyrics** tab, or from the command line:
+
+```bash
+python openlyrics.py --artist "Artist" --title "Song" -o song.lrc
+python openlyrics.py --isrc GBAYE9200070
+```
+
+A title and artist are looked up in Apple's catalogue and fetched through
+Paxsenix. An ISRC also asks lrcmux and liriqo. Word-timed results are saved
+with a `_sync.json` file beside the `.lrc`. These are third-party servers that
+can change or go away, and your search is sent to them.
+
 ### CLI
 
 ```bash
@@ -211,6 +227,7 @@ python check_publish.py --artist "Artist" --track "Song" --duration 215
 - `POST /api/publish` — publish LRC to LRCLIB
 - `GET /api/lrcred` — fetch synced lyrics by ISRC or lrc.red URL
 - `GET /api/lrcred/search?q=...&after=...` — search lrc.red; `after` is the previous response's `next` cursor
+- `GET /api/openlyrics?title=...&artist=...&isrc=...` — fetch synced lyrics from the Open Lyrics servers
 - `GET /api/paxsenix?id=...` — fetch synced lyrics from Paxsenix by Apple Music ID
 - Legacy: `POST /api/align`, `POST /api/youtube`
 
