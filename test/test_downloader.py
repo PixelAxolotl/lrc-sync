@@ -100,3 +100,17 @@ def test_download_error_is_readable(monkeypatch, tmp_path):
             "https://example.test/v", output_dir=str(tmp_path)
         )
     assert str(err.value) == "YouTube download failed: [youtube] abc: Video unavailable"
+
+
+def test_bot_check_gets_advice_for_app_users(monkeypatch, tmp_path):
+    _install_fake_ytdlp(monkeypatch, exc=_DownloadError(
+        "ERROR: [youtube] abc: Sign in to confirm you\u2019re not a bot. "
+        "Use --cookies-from-browser or --cookies for the authentication."
+    ))
+    with pytest.raises(RuntimeError) as err:
+        downloader.download_audio_with_info(
+            "https://example.test/v", output_dir=str(tmp_path)
+        )
+    message = str(err.value)
+    assert "VPN" in message
+    assert "--cookies" not in message
