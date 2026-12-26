@@ -270,6 +270,16 @@ def _download(url: str, job_dir: Path, cache_path: Path, progress_callback) -> A
         message = str(exc)
         if message.startswith("ERROR: "):
             message = message[len("ERROR: "):]
+        # yt-dlp's own advice here is about command line flags, which mean
+        # nothing in this app, so say what the user can do instead.
+        if "not a bot" in message:
+            raise RuntimeError(
+                "YouTube download failed: YouTube asked to confirm you're not "
+                "a bot. It usually goes by the network address, so switch VPN "
+                "server (or turn the VPN off) or wait a while, then retry. "
+                "Updating can help too: pip install -U \"yt-dlp[default]\". "
+                "Or upload the audio file instead."
+            ) from exc
         raise RuntimeError(f"YouTube download failed: {message}") from exc
 
     title = info.get("title") if isinstance(info, dict) else None

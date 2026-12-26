@@ -77,8 +77,11 @@ YouTube downloads use `yt-dlp`, which YouTube changes often. If a download
 fails, update it first:
 
 ```bash
-pip install -U yt-dlp
+pip install -U "yt-dlp[default]"
 ```
+
+If YouTube asks to confirm you're not a bot, switch VPN server (or turn the
+VPN off) or wait a while, then retry. Uploading the audio file also works.
 
 ### Import from lrc.red
 
